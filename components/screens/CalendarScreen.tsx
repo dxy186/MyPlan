@@ -600,17 +600,14 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
   };
 
   // 自动排的任务上移 / 下移：记下这天的顺序，重新排这天各任务的开始 / 结束时间
-  const moveAuto = async (taskId: string, dir: -1 | 1) => {
+  // 这天排了时间的任务（日常任务和自动排的混在一起）两个换位置，开始 / 结束时间跟着重排
+  const moveTimed = async (taskId: string, otherId: string) => {
     if (!currentEditDate) return;
-    const autos = scheduledFor(currentEditDate, new Set(sortItems(calendarItems.filter(ci => ci.date === currentEditDate)).map(i => i.id)));
-    const idx = autos.findIndex(a => a.taskId === taskId);
-    const j = idx + dir;
-    if (idx < 0 || j < 0 || j >= autos.length) return;
     const base: string[] = [];
     for (const i of scheduled.filter(x => x.date === currentEditDate).sort((x, y) => x.startMin - y.startMin))
       if (i.taskId && !base.includes(i.taskId)) base.push(i.taskId);
-    const a = base.indexOf(autos[idx].taskId);
-    const b = base.indexOf(autos[j].taskId);
+    const a = base.indexOf(taskId);
+    const b = base.indexOf(otherId);
     if (a < 0 || b < 0) return;
     [base[a], base[b]] = [base[b], base[a]];
     const st = await loadPlanState();
@@ -868,11 +865,44 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
   type DayEntry =
     | { kind: 'item'; item: CalendarItem; idx: number }
     | { kind: 'auto'; a: (typeof autosForSelectedDay)[number] };
+  // 「这天的事项」：日常任务和自动排的任务不分开，按开始时间排在一起；
+  // DDL、没定时间的放最上面（按原来的顺序），做完的沉到最后
+  const entryStart = (e: DayEntry): number => {
+    if (e.kind === 'auto') return e.a.start;
+    const b = firstBlock(e.item.id);
+    if (b && b.date === e.item.date) return b.startMin;
+    return e.item.ddl ? -2 : -1;
+  };
   const dayEntries: DayEntry[] = [
-    ...itemsForSelectedDay.map((item, idx) => ({ kind: 'item' as const, item, idx })).filter(e => !e.item.completed),
-    ...autosForSelectedDay.map(a => ({ kind: 'auto' as const, a })),
+    ...[
+      ...itemsForSelectedDay.map((item, idx) => ({ kind: 'item' as const, item, idx })).filter(e => !e.item.completed),
+      ...autosForSelectedDay.map(a => ({ kind: 'auto' as const, a })),
+    ]
+      .map((e, i) => ({ e: e as DayEntry, i }))
+      .sort((x, y) => entryStart(x.e) - entryStart(y.e) || x.i - y.i)
+      .map(x => x.e),
     ...itemsForSelectedDay.map((item, idx) => ({ kind: 'item' as const, item, idx })).filter(e => e.item.completed),
   ];
+  // 这天排了时间、还没做完的任务（按时间先后）：它们之间用 ▲▼ 换位置
+  const timedIds = dayEntries
+    .filter(e => (e.kind === 'auto' || !e.item.completed) && entryStart(e) >= 0)
+    .map(e => (e.kind === 'auto' ? e.a.taskId : e.item.id));
+  const TimedArrows = ({ id }: { id: string }) => {
+    const k = timedIds.indexOf(id);
+    if (k < 0 || timedIds.length < 2) return null;
+    const top = k === 0;
+    const bottom = k === timedIds.length - 1;
+    return (
+      <View style={styles.orderCol}>
+        <TouchableOpacity onPress={() => !top && moveTimed(id, timedIds[k - 1])} disabled={top}>
+          <Text style={[styles.arrowText, top && styles.arrowDisabled]}>▲</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => !bottom && moveTimed(id, timedIds[k + 1])} disabled={bottom}>
+          <Text style={[styles.arrowText, bottom && styles.arrowDisabled]}>▼</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  };
 
   return (
     <View style={styles.container}>
@@ -1027,22 +1057,8 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
                             })()}
                           </Text>
                         </View>
-                        {/* 调整顺序：这天自动排的任务之间换位置，开始 / 结束时间跟着重排 */}
-                        {autosForSelectedDay.length > 1 && (() => {
-                          const k = autosForSelectedDay.findIndex(x => x.taskId === entry.a.taskId);
-                          const top = k <= 0;
-                          const bottom = k >= autosForSelectedDay.length - 1;
-                          return (
-                            <View style={styles.orderCol}>
-                              <TouchableOpacity onPress={() => moveAuto(entry.a.taskId, -1)} disabled={top}>
-                                <Text style={[styles.arrowText, top && styles.arrowDisabled]}>▲</Text>
-                              </TouchableOpacity>
-                              <TouchableOpacity onPress={() => moveAuto(entry.a.taskId, 1)} disabled={bottom}>
-                                <Text style={[styles.arrowText, bottom && styles.arrowDisabled]}>▼</Text>
-                              </TouchableOpacity>
-                            </View>
-                          );
-                        })()}
+                        {/* 调整顺序：和上 / 下一个排了时间的任务换位置，开始 / 结束时间跟着重排 */}
+                        <TimedArrows id={entry.a.taskId} />
                         {running?.taskId === entry.a.taskId ? (
                           <TouchableOpacity onPress={openTimerAsk} style={styles.runningPill}>
                             <Text style={styles.runningPillText}>⏱ 进行中</Text>
@@ -1122,7 +1138,8 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
                             </Text>
                           </TouchableOpacity>
                         )}
-                        {/* 调整顺序：上移 / 下移（仅在同一天内） */}
+                        {/* 调整顺序：排了时间的和别的任务按时间换位置；没定时间的在同一天内上移 / 下移 */}
+                        {timedIds.includes(item.id) ? <TimedArrows id={item.id} /> : (
                         <View style={styles.orderCol}>
                           <TouchableOpacity
                             onPress={() => moveItem(item.id, -1)}
@@ -1137,6 +1154,7 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
                             <Text style={[styles.arrowText, isLastInStatus(itemsForSelectedDay, idx) && styles.arrowDisabled]}>▼</Text>
                           </TouchableOpacity>
                         </View>
+                        )}
                         {/* 开始计时 */}
                         {!item.completed && running?.taskId === item.id ? (
                           <TouchableOpacity onPress={openTimerAsk} style={styles.runningPill}>
