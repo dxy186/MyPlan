@@ -49,7 +49,11 @@ export type PlanState = {
   memories: Memory[];
   /** 作息与排程设置 */
   settings: ScheduleSettings;
+  /** 用户在日历里手动调过顺序的日子：日期 → 自动排的任务 id 先后 */
+  dayOrder?: Record<string, string[]>;
 };
+
+export const DAY_ORDER_KEY = '@myplan_day_order';
 
 export type TaskRef = { task: PlanTask; goal: Goal; milestoneIdx: number };
 
@@ -90,15 +94,16 @@ async function unpinSubtasks() {
 export async function loadPlanState(): Promise<PlanState> {
   await ensureMigrated();
   await unpinSubtasks();
-  const [goals, fixed, energyLogs, timeLogs, memories, settings] = await Promise.all([
+  const [goals, fixed, energyLogs, timeLogs, memories, settings, dayOrder] = await Promise.all([
     loadJSON<Goal[]>(KEYS.goals, []),
     loadJSON<FixedEvent[]>(KEYS.fixedEvents, []),
     loadJSON<EnergyLog[]>(KEYS.energyLogs, []),
     loadJSON<TimeLog[]>(KEYS.timeLogs, []),
     loadMemories(),
     loadScheduleSettings(),
+    loadJSON<Record<string, string[]>>(DAY_ORDER_KEY, {}),
   ]);
-  return { goals, fixed, energyLogs, timeLogs, memories, settings };
+  return { goals, fixed, energyLogs, timeLogs, memories, settings, dayOrder };
 }
 
 /**
@@ -251,7 +256,25 @@ export function replan(state: PlanState, now = new Date()): ScheduleResult {
     notBeforeMin: nowMinuteRounded(now),
     speedFactor: sf,
     todayEnergy: energyNow(state.energyLogs, now)?.score,
+    dayOrder: state.dayOrder,
+    firstIds: pending.filter(t => t.carriedAt).map(t => t.id),
   });
+}
+
+/**
+ * 找出「前面的日子排了、没做完、顺延过来」的任务，标上 carriedAt（做完就不再算）。
+ * 依据：上一次保存的排程里，这个任务有排在今天之前的块。
+ */
+export function markCarried(state: PlanState, prev: ScheduleResult | null, today = todayStr()): number {
+  if (!prev?.items?.length) return 0;
+  const past = new Set(prev.items.filter(i => i.type === 'task' && i.taskId && i.date < today).map(i => i.taskId as string));
+  let n = 0;
+  for (const r of allTasks(state.goals)) {
+    if (r.task.done || r.task.split || r.task.carriedAt || !past.has(r.task.id)) continue;
+    r.task.carriedAt = today;
+    n++;
+  }
+  return n;
 }
 
 // ---------------------------------------------------------------------------
@@ -889,6 +912,8 @@ export async function saveState(state: PlanState): Promise<void> {
     [KEYS.goals, JSON.stringify(state.goals)],
     [KEYS.fixedEvents, JSON.stringify(state.fixed)],
     [MEMORIES_KEY, JSON.stringify(state.memories ?? [])],
+    // 过去的日子不用再记顺序
+    [DAY_ORDER_KEY, JSON.stringify(Object.fromEntries(Object.entries(state.dayOrder ?? {}).filter(([d]) => d >= todayStr())))],
   ]);
   // 任何地方改了任务（勾完成、AI 调整、复盘…）都通知日历刷新，做完的马上划掉
   if (typeof window !== 'undefined' && window.dispatchEvent) {
@@ -898,6 +923,7 @@ export async function saveState(state: PlanState): Promise<void> {
 
 /** 保存应用后的状态，并从现在起重新排程 */
 export async function commitState(state: PlanState): Promise<ScheduleResult> {
+  markCarried(state, await loadJSON<ScheduleResult | null>(KEYS.schedule, null));
   const schedule = replan(state);
   await saveState(state);
   await setMany([[KEYS.schedule, JSON.stringify(schedule)]]);
