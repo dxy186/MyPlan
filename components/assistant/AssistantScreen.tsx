@@ -63,6 +63,8 @@ import {
   reasonSummary,
 } from './followup';
 import { confirmAsync } from '@/components/ui/confirm';
+import { moveOffRestDays, planViolations } from './plan-rules';
+import ProposalEdit from './ProposalEdit';
 
 export const ASSISTANT_HISTORY_KEY = '@myplan_assistant_history';
 export const FOCUS_ASSISTANT_EVENT = 'myplan:focus-assistant';
@@ -662,12 +664,36 @@ export default function AssistantScreen() {
           )
         );
       }
+      // 方案违反作息设置（休息日、一段太长、太早太晚、没留休息）：把问题列给 AI，让它改一次
+      {
+        const bad = planViolations(result.actions, se, text, todayStr());
+        if (bad.length) {
+          const fixed = normalizeAiResult(
+            await callChatJSON<unknown>(
+              [
+                ...msgs,
+                { role: 'assistant', content: lastJSONRaw.slice(0, 4000) || '{}' },
+                {
+                  role: 'user',
+                  content:
+                    `（系统检查：你的方案不符合用户的「作息与排程」设置——\n${bad.map(b => `· ${b}`).join('\n')}\n` +
+                    '请改正后重新输出完整的 JSON：actions 和 reply 里写的日期、时间都要改成符合设置的。不要提「系统检查」，直接给改好的方案。）',
+                },
+              ],
+              aiOpts
+            )
+          );
+          if (fixed.reply.trim() || fixed.actions.length) result = fixed;
+        }
+      }
       const fresh2 = result.actions.map(a =>
         // 保险：AI 把 DDL / 作业 / 考试这类记成了重要事件 → 改回 DDL 任务
         a.type === 'add_event' && DDL_LIKE.test(String((a as any).title || ''))
           ? ({ type: 'add_task', title: String((a as any).title), due: String((a as any).date), estimateMin: 30, energyCost: 'medium' } as AssistantAction)
           : a
       );
+      // 兜底：还排在休息日（用户没说那天）的，挪到下一天（先挪，再检查和固定日程撞不撞）
+      const movedRest = moveOffRestDays(fresh2, se, text, todayStr());
       // 兜底：AI 定的开始时间早于作息，直接改成作息开始的时间，并在回复里说明
       const fixedTimes: string[] = [];
       if (se) {
@@ -734,6 +760,13 @@ export default function AssistantScreen() {
       let reply = result.reply.trim() || (actions.length ? '我拟了一个调整方案，请确认。' : '');
       if (reply && fixedTimes.length)
         reply += `\n\n（App 提示：AI 定的 ${[...new Set(fixedTimes)].join('、')} 不符合你的作息或和固定日程撞了，已经自动挪开；具体几点以日历上显示的为准。）`;
+      if (reply && movedRest.length)
+        reply += `\n\n（App 提示：休息日不排任务，${movedRest.join('、')}。要在休息日做就直接说那天。）`;
+      {
+        const still = planViolations(fresh2, se, text, todayStr()).filter(v => !v.includes('休息日'));
+        if (reply && still.length && se)
+          reply += `\n\n（App 提示：超过 ${se.maxFocusMin} 分钟的会自动切块、中间留 ${se.breakMin} 分钟休息，撞上的会顺延；具体几点以日历为准。也可以在下面的方案里直接改。）`;
+      }
       let usedFallback = false;
       if (!reply) {
         usedFallback = true;
@@ -845,7 +878,7 @@ export default function AssistantScreen() {
   };
 
   // 直接改方案里某一项的耗能 / 时长，并刷新说明和预览
-  const editAction = (i: number, patch: { energyCost?: EnergyCost; estimateMin?: number }) => {
+  const editAction = (i: number, patch: Record<string, unknown>) => {
     if (!proposal || !state) return;
     const actions = proposal.actions.map((a, j) => (j === i ? ({ ...a, ...patch } as AssistantAction) : a));
     const { changes } = applyActions(state, actions);
@@ -1187,12 +1220,15 @@ export default function AssistantScreen() {
                 {isTask && proposal.enabled[i] && (
                   <View style={styles.changeEdit}>
                     <CostPicker value={cost} onChange={v => editAction(i, { energyCost: v })} />
-                    <MinutesInput
-                      value={String(est ?? '')}
-                      onChange={v => v && editAction(i, { estimateMin: Number(v) })}
-                    />
+                    {a.type === 'update_task' && (
+                      <MinutesInput
+                        value={String(est ?? '')}
+                        onChange={v => v && editAction(i, { estimateMin: Number(v) })}
+                      />
+                    )}
                   </View>
                 )}
+                {c.ok && proposal.enabled[i] && <ProposalEdit action={a as any} onPatch={p => editAction(i, p)} />}
               </View>
             );
           })}
@@ -1201,7 +1237,7 @@ export default function AssistantScreen() {
               ⚠️ 截止前排不下：{preview.schedule.unscheduled.map(t => t.title).join('、')}
             </Text>
           )}
-          <Text style={styles.mutedSmall}>可以直接点「高 / 中 / 低」改耗能、改时长，下面的「今天 / 明天」会马上按新方案预览。也可以在上面继续跟我说，比如“写报告放到上午”。</Text>
+          <Text style={styles.mutedSmall}>每一项的名字、哪天、几点、多久都可以直接改，拆开的步骤可以删掉或加一步；改完点别处就生效。也可以点「高 / 中 / 低」改耗能，下面的「今天 / 明天」会马上按新方案预览。也可以在上面继续跟我说，比如“写报告放到上午”。</Text>
           <View style={styles.btnRow}>
             <TouchableOpacity
               style={[styles.primaryBtn, (saving || !preview?.count) && styles.btnDisabled]}
