@@ -194,10 +194,13 @@ export const ASKED_SPLIT = /拆|分步|细化|分解|步骤|分成.{0,4}(步|段
  */
 export function unsplitUnlessAsked(actions: Record<string, any>[], userText: string): { actions: Record<string, any>[]; notes: string[] } {
   if (ASKED_SPLIT.test(userText)) return { actions, notes: [] };
+  // 有具体时间表（每一步都写了哪天几点）：照时间表拆成子任务，排在各自的时间段
+  const isTimetable = (a: Record<string, any>) =>
+    Array.isArray(a.steps) && a.steps.length >= 2 && a.steps.every((st: any) => isDate(st?.date) && toMin(st?.startTime) !== null);
   const notes: string[] = [];
   const out: Record<string, any>[] = [];
   for (const a of actions) {
-    if (a?.type !== 'split_task' || !Array.isArray(a.steps)) {
+    if (a?.type !== 'split_task' || !Array.isArray(a.steps) || isTimetable(a)) {
       out.push(a);
       continue;
     }
@@ -225,4 +228,38 @@ export function unsplitUnlessAsked(actions: Record<string, any>[], userText: str
     notes.push(`「${a.title ?? '任务'}」没拆，作为一个任务（共 ${total} 分钟）`);
   }
   return { actions: out, notes };
+}
+
+type OrderTask = { id: string; title: string; parentId?: string; notBefore?: string; startMin?: number; done?: boolean };
+const keyOf = (date?: string, min?: number) => (date ? `${date} ${String(min ?? 9999).padStart(4, '0')}` : '');
+
+/**
+ * 子任务的先后顺序（第 1–7 页 → 第 8–14 页 → …）有没有被打乱：
+ * - 新拆的步骤：按步骤顺序，日期 / 时间不能倒着排；
+ * - 已有的子任务（改完以后）：同一个父任务下，前面的一步不能排在后面那步之后。
+ */
+export function stepOrderViolations(actions: unknown[], tasksAfter: OrderTask[]): string[] {
+  const out: string[] = [];
+  for (const a of actions as Record<string, any>[]) {
+    if (a?.type !== 'split_task' || !Array.isArray(a.steps)) continue;
+    let prev: { k: string; t: string } | null = null;
+    for (const st of a.steps) {
+      const k = keyOf(st?.date, toMin(st?.startTime) ?? undefined);
+      if (!k) continue;
+      if (prev && k < prev.k) out.push(`「${st.title}」排在「${prev.t}」前面了，顺序反了：前面的步骤要先做`);
+      prev = { k, t: String(st.title) };
+    }
+  }
+  const byParent = new Map<string, OrderTask[]>();
+  for (const t of tasksAfter) if (t.parentId && !t.done) (byParent.get(t.parentId) ?? byParent.set(t.parentId, []).get(t.parentId)!).push(t);
+  for (const kids of byParent.values()) {
+    let prev: { k: string; t: string } | null = null;
+    for (const t of kids) {
+      const k = keyOf(t.notBefore, t.startMin);
+      if (!k || t.startMin === undefined) continue;
+      if (prev && k < prev.k) out.push(`「${t.title}」排在了「${prev.t}」前面，顺序反了：要么把「${prev.t}」也往前挪，要么「${t.title}」往后放`);
+      prev = { k, t: t.title };
+    }
+  }
+  return [...new Set(out)];
 }

@@ -18,6 +18,8 @@ export type ChatMsg = {
   raw?: string;
   /** 这条消息引用了之前的哪条（只存一小段用来显示） */
   quote?: { at: string; text: string };
+  /** 「已应用」那条：能撤销时记着对应的快照 id */
+  undoId?: string;
 };
 
 const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -72,9 +74,14 @@ export default function ChatThread({
   onDiary,
   onClear,
   onDelete,
+  undoableId,
+  onUndo,
 }: {
   history: ChatMsg[];
   loading: boolean;
+  /** 现在还能撤销的那次应用（只有最近一次能撤销） */
+  undoableId?: string | null;
+  onUndo?: (m: ChatMsg) => void;
   onQuote: (m: ChatMsg) => void;
   onDiary: (m: ChatMsg) => Promise<string>;
   onClear: () => void;
@@ -180,6 +187,11 @@ export default function ChatThread({
               ) : (
                 <RichText text={m.content} style={styles.bubbleAiText} />
               )}
+              {m.undoId && m.undoId === undoableId && onUndo ? (
+                <TouchableOpacity onPress={() => onUndo(m)} style={styles.undoBtn} accessibilityLabel="撤销这次应用">
+                  <Text style={styles.undoText}>撤销这次应用（日历和任务恢复到应用前）</Text>
+                </TouchableOpacity>
+              ) : null}
               <View style={styles.metaRow}>
                 <Text style={[styles.time, m.role === 'user' && { color: '#BBDEFB' }]}>{timeOf(m.at)}</Text>
                 {/* 右键不方便时点这里也能打开菜单 */}
@@ -288,6 +300,8 @@ export default function ChatThread({
 }
 
 const styles = StyleSheet.create({
+  undoBtn: { alignSelf: 'flex-start', marginTop: 4 },
+  undoText: { color: '#E53935', fontSize: 12 },
   wrap: { marginTop: 10 },
   toolbar: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 6, flexWrap: 'wrap' },
   search: { borderWidth: 1, borderColor: '#D6E0EE', borderRadius: 16, paddingVertical: 5, paddingHorizontal: 12, fontSize: 13, width: 200, backgroundColor: '#fff' },
