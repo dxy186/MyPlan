@@ -36,8 +36,9 @@ import {
 } from './plan-store';
 import GapPanel from './GapPanel';
 import StreakBadge from './StreakBadge';
-import { appendDiaryText } from '@/components/data/diary';
-import { DDL_LIKE, addEvent, eventsOn, loadEvents, looksYearly } from '@/components/data/events';
+import { appendDiaryText, loadDiaryDays, saveDiaryDays } from '@/components/data/diary';
+import { loadUndo, saveUndo, clearUndo } from './undo';
+import { DDL_LIKE, addEvent, eventsOn, loadEvents, looksYearly, saveEvents } from '@/components/data/events';
 import { AttachedImage, IMAGE_PROMPT, visionOpts, MAX_IMAGES, fileToImage, imagesFromClipboardFallback, imagesFromTransfer, pickImageFiles } from './image-attach';
 import { PriDot } from '@/components/data/priority';
 import WeeklyCard from './WeeklyCard';
@@ -63,7 +64,7 @@ import {
   reasonSummary,
 } from './followup';
 import { confirmAsync } from '@/components/ui/confirm';
-import { allowedRestDays, moveOffRestDays, planViolations, unsplitUnlessAsked } from './plan-rules';
+import { allowedRestDays, moveOffRestDays, planViolations, stepOrderViolations, unsplitUnlessAsked } from './plan-rules';
 import ProposalEdit from './ProposalEdit';
 
 export const ASSISTANT_HISTORY_KEY = '@myplan_assistant_history';
@@ -372,6 +373,34 @@ export default function AssistantScreen() {
   const [error, setError] = useState('');
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [saving, setSaving] = useState(false);
+  // 最近一次应用的快照 id（还能撤销的那次）
+  const [undoableId, setUndoableId] = useState<string | null>(null);
+  useEffect(() => {
+    loadUndo().then(u => setUndoableId(u?.id ?? null));
+  }, []);
+  const undoApply = async (m: ChatMsg) => {
+    const snap = await loadUndo();
+    if (!snap || snap.id !== m.undoId) return;
+    const ok = await confirmAsync(
+      '撤销这次应用？任务、日历、重要日子和日记会恢复到应用之前。\n注意：应用之后你做的其他改动（比如勾完成、手动加的任务）也会一起撤回。',
+      { okText: '撤销', danger: true }
+    );
+    if (!ok) return;
+    try {
+      await saveEvents(snap.events as never);
+      await saveDiaryDays(snap.diary as never);
+      const sch = await commitState(snap.state);
+      setState(snap.state);
+      setSchedule(sch);
+      await clearUndo();
+      setUndoableId(null);
+      saveHistory(
+        history.map(x => (x === m ? { ...x, undoId: undefined, content: `${x.content}\n（已撤销，恢复到应用前。）` } : x))
+      );
+    } catch (e: any) {
+      setError('撤销失败：' + (e?.message || e));
+    }
+  };
   const inputRef = useRef<TextInput>(null);
   // 附带的图片（任务要求截图）
   const [images, setImages] = useState<AttachedImage[]>([]);
@@ -684,7 +713,16 @@ export default function AssistantScreen() {
       // 方案违反作息设置（休息日、一段太长、太早太晚、没留休息）：把问题列给 AI，让它改一次
       // （先把没要求的拆分合回去再检查，免得为了拆出来的步骤白白重问一次）
       {
-        const bad = planViolations(unsplitUnlessAsked(result.actions as any[], text + quoteNote).actions, se, text, todayStr(), restOk);
+        const acts0 = unsplitUnlessAsked(result.actions as any[], text + quoteNote).actions;
+        const bad = planViolations(acts0, se, text, todayStr(), restOk);
+        // 子任务的先后顺序不能被改乱（第 8–14 页不能跑到第 15–21 页后面）
+        try {
+          const before = await loadPlanState();
+          const after = applyActions(before, acts0 as AssistantAction[]).next;
+          // 只管这次改出来的问题，原来就有的不算
+          const old = new Set(stepOrderViolations([], allTasks(before.goals).map(r => r.task)));
+          bad.push(...stepOrderViolations(acts0, allTasks(after.goals).map(r => r.task)).filter(v => !old.has(v)));
+        } catch {}
         if (bad.length) {
           const fixed = normalizeAiResult(
             await callChatJSON<unknown>(
@@ -877,6 +915,15 @@ export default function AssistantScreen() {
     if (!preview) return;
     setSaving(true);
     try {
+      // 先存一份应用前的快照（任务、日程、重要日子、日记），「撤销这次应用」用
+      const undoId = `u${Date.now()}`;
+      await saveUndo({
+        id: undoId,
+        state: await loadPlanState(),
+        events: await loadEvents(),
+        diary: await loadDiaryDays(),
+      });
+      setUndoableId(undoId);
       const sch = await commitState(preview.next);
       for (const a of preview.chosen) {
         if (a.type === 'add_event' && String(a.title || '').trim() && /^\d{4}-\d{2}-\d{2}$/.test(String(a.date))) {
@@ -891,7 +938,7 @@ export default function AssistantScreen() {
       setProposal(null);
       saveHistory([
         ...markPending(history, 'applied'),
-        { role: 'assistant', content: `✔ 已应用 ${preview.count} 项调整，排程已更新。`, at: new Date().toISOString() },
+        { role: 'assistant', content: `✔ 已应用 ${preview.count} 项调整，排程已更新。`, at: new Date().toISOString(), undoId },
       ]);
     } catch (e: any) {
       setError('保存失败：' + (e?.message || e));
@@ -1178,6 +1225,8 @@ export default function AssistantScreen() {
       <ChatThread
         history={history}
         loading={loading}
+        undoableId={undoableId}
+        onUndo={undoApply}
         onQuote={m => {
           setQuote(m);
           setTimeout(() => window.dispatchEvent(new Event(FOCUS_ASSISTANT_EVENT)), 30);
