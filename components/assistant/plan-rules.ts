@@ -36,7 +36,9 @@ const isDate = (d: unknown): d is string => typeof d === 'string' && /^\d{4}-\d{
 
 /** 用户这句话里有没有明确提到这一天 */
 export function mentionsDay(text: string, date: string, today: string): boolean {
-  if (WK_ALIASES[weekdayOf(date)].some(w => text.includes(w))) return true;
+  // 「周日」只算最近的那个周日（今天起 7 天内），不把以后每个周日都算上
+  const ahead = Math.round((new Date(`${date}T12:00:00`).getTime() - new Date(`${today}T12:00:00`).getTime()) / 86400000);
+  if (ahead >= 0 && ahead < 7 && WK_ALIASES[weekdayOf(date)].some(w => text.includes(w))) return true;
   if (date === today && /今天|今晚|今早/.test(text)) return true;
   if (date === addDays(today, 1) && /明天|明早|明晚/.test(text)) return true;
   if (date === addDays(today, 2) && /后天/.test(text)) return true;
@@ -68,13 +70,40 @@ function slotsOf(actions: unknown[]): Slot[] {
   return out;
 }
 
+/**
+ * 用户明确要在休息日做事的那些日子：看这次说的话、引用的内容、最近几条消息
+ * （每条按它自己发的那天理解「明天」「周日」）。
+ */
+export function allowedRestDays(
+  se: RuleSettings | null | undefined,
+  sources: { text: string; day: string }[],
+  today: string,
+  horizon = 14
+): Set<string> {
+  const out = new Set<string>();
+  const rd = se?.restDayWeekday;
+  if (rd === null || rd === undefined) return out;
+  for (let k = 0; k < horizon; k++) {
+    const d = addDays(today, k);
+    if (weekdayOf(d) !== rd) continue;
+    if (sources.some(s => s.text && mentionsDay(s.text, d, s.day))) out.add(d);
+  }
+  return out;
+}
+
 /** 方案违反了哪些作息设置（给 AI 看的话） */
-export function planViolations(actions: unknown[], se: RuleSettings | null | undefined, userText: string, today: string): string[] {
+export function planViolations(
+  actions: unknown[],
+  se: RuleSettings | null | undefined,
+  userText: string,
+  today: string,
+  allowed: Set<string> = new Set()
+): string[] {
   if (!se) return [];
   const out: string[] = [];
   const lastEnd = se.dayEndMin - Math.max(0, se.playMinPerDay ?? 0);
   for (const s of slotsOf(actions)) {
-    if (se.restDayWeekday !== null && se.restDayWeekday !== undefined && isDate(s.date) && weekdayOf(s.date) === se.restDayWeekday && !mentionsDay(userText, s.date, today))
+    if (se.restDayWeekday !== null && se.restDayWeekday !== undefined && isDate(s.date) && weekdayOf(s.date) === se.restDayWeekday && !allowed.has(s.date) && !mentionsDay(userText, s.date, today))
       out.push(`「${s.label}」排在 ${s.date.slice(5)}（${WK[se.restDayWeekday]}），${WK[se.restDayWeekday]}是休息日，用户没要求这天做`);
     // 整个任务（没拆）超过的系统会自动切块；拆出来的一步太长才要 AI 改
     if (s.step && s.minutes > se.maxFocusMin && s.startTime)
@@ -102,12 +131,18 @@ export function planViolations(actions: unknown[], se: RuleSettings | null | und
 }
 
 /** 兜底：休息日的（用户没提那天的）挪到下一天，返回挪了哪些 */
-export function moveOffRestDays(actions: unknown[], se: RuleSettings | null | undefined, userText: string, today: string): string[] {
+export function moveOffRestDays(
+  actions: unknown[],
+  se: RuleSettings | null | undefined,
+  userText: string,
+  today: string,
+  allowed: Set<string> = new Set()
+): string[] {
   const rd = se?.restDayWeekday;
   if (rd === null || rd === undefined) return [];
   const moved: string[] = [];
   for (const s of slotsOf(actions)) {
-    if (!isDate(s.date) || weekdayOf(s.date) !== rd || mentionsDay(userText, s.date, today)) continue;
+    if (!isDate(s.date) || weekdayOf(s.date) !== rd || allowed.has(s.date) || mentionsDay(userText, s.date, today)) continue;
     const next = addDays(s.date, 1);
     const key = s.ref.type === 'add_task' || s.ref.type === 'update_task' ? 'notBefore' : 'date';
     s.ref[key] = next;

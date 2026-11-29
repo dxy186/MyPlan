@@ -63,7 +63,7 @@ import {
   reasonSummary,
 } from './followup';
 import { confirmAsync } from '@/components/ui/confirm';
-import { moveOffRestDays, planViolations, unsplitUnlessAsked } from './plan-rules';
+import { allowedRestDays, moveOffRestDays, planViolations, unsplitUnlessAsked } from './plan-rules';
 import ProposalEdit from './ProposalEdit';
 
 export const ASSISTANT_HISTORY_KEY = '@myplan_assistant_history';
@@ -605,8 +605,25 @@ export default function AssistantScreen() {
       // 作息限制每次都贴在这句话后面（放在最后，AI 最不容易忽略；也防止它照抄以前的方案）
       const se = fresh.settings;
       const WK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+      // 休息日例外：这次的话、引用的那段、最近几条消息里明确说了要在那天做的（「明天也想学」「周日也排上」）
+      const restOk = allowedRestDays(
+        se,
+        [
+          { text: text + quoteNote, day: todayStr() },
+          ...h1
+            .slice(0, -1)
+            .filter(m => m.role === 'user')
+            .slice(-4)
+            .map(m => ({ text: `${m.content} ${(m as { quote?: { text?: string } }).quote?.text ?? ''}`, day: m.at ? toDateStr(new Date(m.at)) : todayStr() })),
+        ],
+        todayStr(),
+        se?.days ?? 14
+      );
+      const restOkNote = restOk.size
+        ? `；但用户已经明确要在 ${[...restOk].map(d => `${d.slice(5)}（${WK[new Date(`${d}T12:00:00`).getDay()]}）`).join('、')} 安排事情，这几天照常排，不要再挪走`
+        : '';
       const rulesNote = se
-        ? `\n\n（系统提醒，必须遵守：每天只能在 ${minutesToHM(se.dayStartMin)}–${minutesToHM(se.dayEndMin)} 之间安排任务，startTime 不能早于 ${minutesToHM(se.dayStartMin)}；一次最多专注 ${se.maxFocusMin} 分钟、块之间休息 ${se.breakMin} 分钟${se.playMinPerDay > 0 ? `；每天最后 ${se.playMinPerDay} 分钟（${minutesToHM(Math.max(0, se.dayEndMin - se.playMinPerDay))} 以后）是玩的时间，不排任务` : ''}${se.restDayWeekday !== null && se.restDayWeekday !== undefined ? `；${WK[se.restDayWeekday]}是休息日（用户明确要的除外）` : ''}。如果对话历史里你以前给过不符合这些的方案，这次不要照抄，按这些限制重新排，reply 里写的时间也要符合。）`
+        ? `\n\n（系统提醒，必须遵守：每天只能在 ${minutesToHM(se.dayStartMin)}–${minutesToHM(se.dayEndMin)} 之间安排任务，startTime 不能早于 ${minutesToHM(se.dayStartMin)}；一次最多专注 ${se.maxFocusMin} 分钟、块之间休息 ${se.breakMin} 分钟${se.playMinPerDay > 0 ? `；每天最后 ${se.playMinPerDay} 分钟（${minutesToHM(Math.max(0, se.dayEndMin - se.playMinPerDay))} 以后）是玩的时间，不排任务` : ''}${se.restDayWeekday !== null && se.restDayWeekday !== undefined ? `；${WK[se.restDayWeekday]}是休息日（用户明确要的除外）${restOkNote}` : ''}。如果对话历史里你以前给过不符合这些的方案，这次不要照抄，按这些限制重新排，reply 里写的时间也要符合。）`
         : '';
       const msgs: ChatMessage[] = [
         { role: 'system', content: SYSTEM_PROMPT + personaTone },
@@ -667,7 +684,7 @@ export default function AssistantScreen() {
       // 方案违反作息设置（休息日、一段太长、太早太晚、没留休息）：把问题列给 AI，让它改一次
       // （先把没要求的拆分合回去再检查，免得为了拆出来的步骤白白重问一次）
       {
-        const bad = planViolations(unsplitUnlessAsked(result.actions as any[], text + quoteNote).actions, se, text, todayStr());
+        const bad = planViolations(unsplitUnlessAsked(result.actions as any[], text + quoteNote).actions, se, text, todayStr(), restOk);
         if (bad.length) {
           const fixed = normalizeAiResult(
             await callChatJSON<unknown>(
@@ -697,7 +714,7 @@ export default function AssistantScreen() {
           : a
       );
       // 兜底：还排在休息日（用户没说那天）的，挪到下一天（先挪，再检查和固定日程撞不撞）
-      const movedRest = moveOffRestDays(fresh2, se, text, todayStr());
+      const movedRest = moveOffRestDays(fresh2, se, text, todayStr(), restOk);
       // 兜底：AI 定的开始时间早于作息，直接改成作息开始的时间，并在回复里说明
       const fixedTimes: string[] = [];
       if (se) {
@@ -769,7 +786,7 @@ export default function AssistantScreen() {
       if (reply && movedRest.length)
         reply += `\n\n（App 提示：休息日不排任务，${movedRest.join('、')}。要在休息日做就直接说那天。）`;
       {
-        const still = planViolations(fresh2, se, text, todayStr()).filter(v => !v.includes('休息日'));
+        const still = planViolations(fresh2, se, text, todayStr(), restOk).filter(v => !v.includes('休息日'));
         if (reply && still.length && se)
           reply += `\n\n（App 提示：超过 ${se.maxFocusMin} 分钟的会自动切块、中间留 ${se.breakMin} 分钟休息，撞上的会顺延；具体几点以日历为准。也可以在下面的方案里直接改。）`;
       }
