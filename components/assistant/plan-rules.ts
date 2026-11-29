@@ -1,0 +1,150 @@
+/**
+ * 检查 AI 给的方案有没有违反「作息与排程」设置：
+ * - 休息日排了任务（用户这句话里没提那天）
+ * - 单段超过「一次最多专注」
+ * - 开始早于「一天从」、结束晚于「一天到」或者压进了「玩的时间」
+ * 有问题就让 AI 改一次；还不对，App 自己兜底（休息日挪到下一天）。
+ */
+import { addDays, minutesToHM } from '@/app/utils/planning';
+
+export type RuleSettings = {
+  dayStartMin: number;
+  dayEndMin: number;
+  maxFocusMin: number;
+  breakMin: number;
+  playMinPerDay?: number;
+  restDayWeekday?: number | null;
+};
+
+const WK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const WK_ALIASES: string[][] = [
+  ['周日', '周天', '星期日', '星期天', '礼拜日', '礼拜天'],
+  ['周一', '星期一', '礼拜一'],
+  ['周二', '星期二', '礼拜二'],
+  ['周三', '星期三', '礼拜三'],
+  ['周四', '星期四', '礼拜四'],
+  ['周五', '星期五', '礼拜五'],
+  ['周六', '星期六', '礼拜六'],
+];
+
+const toMin = (t: unknown): number | null => {
+  const m = typeof t === 'string' ? t.match(/^(\d{1,2})[:：](\d{2})$/) : null;
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+};
+const weekdayOf = (date: string) => new Date(`${date}T12:00:00`).getDay();
+const isDate = (d: unknown): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
+
+/** 用户这句话里有没有明确提到这一天 */
+export function mentionsDay(text: string, date: string, today: string): boolean {
+  if (WK_ALIASES[weekdayOf(date)].some(w => text.includes(w))) return true;
+  if (date === today && /今天|今晚|今早/.test(text)) return true;
+  if (date === addDays(today, 1) && /明天|明早|明晚/.test(text)) return true;
+  if (date === addDays(today, 2) && /后天/.test(text)) return true;
+  const m = Number(date.slice(5, 7));
+  const d = Number(date.slice(8, 10));
+  return (
+    text.includes(date) ||
+    new RegExp(`(^|[^\\d])${m}[/.-]${d}($|[^\\d])`).test(text) ||
+    new RegExp(`${m}月${d}(日|号)`).test(text) ||
+    new RegExp(`(^|[^\\d/月])${d}(号|日)`).test(text)
+  );
+}
+
+type Slot = { label: string; date?: string; startTime?: string; minutes: number; ref: Record<string, unknown> };
+
+/** 把方案里每一个「哪天几点做多久」拿出来 */
+function slotsOf(actions: unknown[]): Slot[] {
+  const out: Slot[] = [];
+  for (const a of actions as Record<string, any>[]) {
+    if (!a || typeof a !== 'object') continue;
+    if (a.type === 'add_task' || a.type === 'update_task')
+      out.push({ label: String(a.title ?? '任务'), date: a.notBefore, startTime: a.startTime, minutes: Number(a.estimateMin) || 0, ref: a });
+    if (a.type === 'add_subtask')
+      out.push({ label: String(a.title ?? '子任务'), date: a.date, startTime: a.startTime, minutes: Number(a.estimateMin) || 0, ref: a });
+    if (a.type === 'split_task' && Array.isArray(a.steps))
+      for (const st of a.steps)
+        out.push({ label: String(st?.title ?? '一步'), date: st?.date, startTime: st?.startTime, minutes: Number(st?.estimateMin) || 0, ref: st });
+  }
+  return out;
+}
+
+/** 方案违反了哪些作息设置（给 AI 看的话） */
+export function planViolations(actions: unknown[], se: RuleSettings | null | undefined, userText: string, today: string): string[] {
+  if (!se) return [];
+  const out: string[] = [];
+  const lastEnd = se.dayEndMin - Math.max(0, se.playMinPerDay ?? 0);
+  for (const s of slotsOf(actions)) {
+    if (se.restDayWeekday !== null && se.restDayWeekday !== undefined && isDate(s.date) && weekdayOf(s.date) === se.restDayWeekday && !mentionsDay(userText, s.date, today))
+      out.push(`「${s.label}」排在 ${s.date.slice(5)}（${WK[se.restDayWeekday]}），${WK[se.restDayWeekday]}是休息日，用户没要求这天做`);
+    if (s.minutes > se.maxFocusMin && s.startTime)
+      out.push(`「${s.label}」一段 ${s.minutes} 分钟，超过一次最多专注 ${se.maxFocusMin} 分钟：拆成每步不超过 ${se.maxFocusMin} 分钟的几步，步与步之间至少隔 ${se.breakMin} 分钟`);
+    const st = toMin(s.startTime);
+    if (st !== null) {
+      if (st < se.dayStartMin) out.push(`「${s.label}」${s.startTime} 开始，早于一天开始的 ${minutesToHM(se.dayStartMin)}`);
+      const len = Math.min(s.minutes || 0, se.maxFocusMin);
+      if (st + len > lastEnd)
+        out.push(`「${s.label}」${s.startTime} 开始做 ${s.minutes} 分钟，超过了 ${minutesToHM(lastEnd)}（之后是${se.playMinPerDay ? '玩的时间' : '一天结束'}）`);
+    }
+  }
+  // 同一天两段定了时间的挨得太近（没留休息）
+  const timed = slotsOf(actions)
+    .filter(s => isDate(s.date) && toMin(s.startTime) !== null)
+    .map(s => ({ ...s, st: toMin(s.startTime) as number }))
+    .sort((a, b) => (a.date as string).localeCompare(b.date as string) || a.st - b.st);
+  for (let i = 1; i < timed.length; i++) {
+    const p = timed[i - 1];
+    const c = timed[i];
+    if (p.date === c.date && p.st + Math.min(p.minutes, se.maxFocusMin) + se.breakMin > c.st)
+      out.push(`${(c.date as string).slice(5)} 的「${p.label}」和「${c.label}」时间重叠或中间没留 ${se.breakMin} 分钟休息`);
+  }
+  return [...new Set(out)];
+}
+
+/** 兜底：休息日的（用户没提那天的）挪到下一天，返回挪了哪些 */
+export function moveOffRestDays(actions: unknown[], se: RuleSettings | null | undefined, userText: string, today: string): string[] {
+  const rd = se?.restDayWeekday;
+  if (rd === null || rd === undefined) return [];
+  const moved: string[] = [];
+  for (const s of slotsOf(actions)) {
+    if (!isDate(s.date) || weekdayOf(s.date) !== rd || mentionsDay(userText, s.date, today)) continue;
+    const next = addDays(s.date, 1);
+    const key = s.ref.type === 'add_task' || s.ref.type === 'update_task' ? 'notBefore' : 'date';
+    s.ref[key] = next;
+    moved.push(`「${s.label}」${s.date.slice(5)} → ${next.slice(5)}`);
+  }
+  return moved;
+}
+
+/** 方案编辑里输入的日期：11/30、11-30、2026-11-30 → YYYY-MM-DD；不认识返回 null */
+export function parseDateInput(v: string, today: string): string | null {
+  const t = v.trim();
+  if (!t) return null;
+  let m = t.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  m = t.match(/^(\d{1,2})[-/.月](\d{1,2})[日号]?$/);
+  if (!m) return null;
+  const mm = Number(m[1]);
+  const dd = Number(m[2]);
+  if (mm < 1 || mm > 12 || dd < 1 || dd > 31) return null;
+  let y = Number(today.slice(0, 4));
+  const cand = `${y}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+  // 比今天早两个月以上的，当成明年
+  if (cand < addDays(today, -60)) y += 1;
+  return `${y}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+}
+
+/** 输入的时间：9:30、0930、9点半 → HH:MM；空 = 不定时间（返回 ''）；不认识返回 null */
+export function parseTimeInput(v: string): string | null {
+  const t = v.trim().replace('：', ':');
+  if (!t) return '';
+  let m = t.match(/^(\d{1,2}):(\d{2})$/) || t.match(/^(\d{2})(\d{2})$/);
+  if (!m) {
+    const c = t.match(/^(\d{1,2})点(半|(\d{1,2})分?)?$/);
+    if (c) m = [t, c[1], c[2] === '半' ? '30' : c[3] ?? '00'] as unknown as RegExpMatchArray;
+  }
+  if (!m) return null;
+  const h = Number(m[1]);
+  const mi = Number(m[2]);
+  if (h > 24 || mi > 59) return null;
+  return `${String(h).padStart(2, '0')}:${String(mi).padStart(2, '0')}`;
+}
