@@ -352,6 +352,8 @@ export type PlanTask = {
   parentId?: string;
   /** 前面的日子排了却没做完、顺延过来的（哪天发现的）：排程时排在当天其他任务前面 */
   carriedAt?: string;
+  /** 只在排程时用：这个任务正在计时 */
+  running?: boolean;
   createdAt: string;
 };
 

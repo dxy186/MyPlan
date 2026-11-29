@@ -449,7 +449,7 @@ export default function AssistantScreen() {
     // 自动补排：错过的任务块已经被重新排进后面的空档，告诉用户挪到了哪里
     // 习惯档案：记下每个已结束的任务块有没有按时开始
     await appendBlockLog(endedBlocks(old, s));
-    const unseen = await filterUnseenMissed(findMissed(old, s));
+    const unseen = await filterUnseenMissed(findMissed(old, s, new Date(), (await loadJSON<{ taskId?: string } | null>('@myplan__gap_timer', null))?.taskId));
     if (unseen.length) {
       setMissed(prev => [...prev, ...matchMoved(unseen, sch)]);
       await markMissedSeen(unseen.map(m => m.id));

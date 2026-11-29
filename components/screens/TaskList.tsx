@@ -21,8 +21,10 @@ import {
 import { ScheduleResult } from '@/app/utils/scheduler';
 import { DATA_CHANGED_EVENT, openBreakdown } from '@/components/assistant/breakdown';
 import { startTaskTimer } from '@/components/assistant/gap';
+import { openTimerAsk, useRunningTimer } from '@/components/assistant/timer-actions';
 import {
   isDeadlineOnly,
+  allTasks,
   AssistantAction,
   DAILY_GOAL_ID,
   PlanState,
@@ -319,6 +321,16 @@ function TaskEditor({
 
 export default function TaskList() {
   const [state, setState] = useState<PlanState | null>(null);
+  // 正在计时的任务，以及它的父任务：这两行显示「进行中」
+  const running = useRunningTimer();
+  const runningIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!running || !state) return ids;
+    ids.add(running.taskId);
+    const ref = allTasks(state.goals).find(r => r.task.id === running.taskId);
+    if (ref?.task.parentId) ids.add(ref.task.parentId);
+    return ids;
+  }, [running, state]);
   const [schedule, setSchedule] = useState<ScheduleResult | null>(null);
   const [view, setView] = useState<View_>('all');
   const [editing, setEditing] = useState<string | null>(null);
@@ -900,7 +912,11 @@ export default function TaskList() {
                             <Text style={styles.playText}>🧩</Text>
                           </TouchableOpacity>
                         )}
-                        {!t.done && !t.split && (
+                        {runningIds.has(t.id) ? (
+                          <TouchableOpacity style={styles.runningPill} onPress={openTimerAsk} accessibilityLabel="进行中，点开结束或延长">
+                            <Text style={styles.runningPillText}>⏱ 进行中</Text>
+                          </TouchableOpacity>
+                        ) : !t.done && !t.split && (
                           <TouchableOpacity
                             style={styles.play}
                             onPress={async () => {
@@ -999,6 +1015,8 @@ export default function TaskList() {
 }
 
 const styles = StyleSheet.create({
+  runningPill: { backgroundColor: '#7E57C2', borderRadius: 14, paddingVertical: 5, paddingHorizontal: 10, marginLeft: 4 },
+  runningPillText: { color: '#fff', fontSize: 12, fontWeight: '700' },
   container: { flex: 1 },
   tagPill: { borderWidth: 1, borderColor: '#CFD8DC', borderStyle: 'dashed', borderRadius: 12, paddingVertical: 3, paddingHorizontal: 8, marginRight: 6 },
   tagPillText: { fontSize: 12, color: '#90A4AE' },
