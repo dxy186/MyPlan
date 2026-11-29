@@ -63,6 +63,10 @@ export type ScheduleResult = {
 export type ScheduleOptions = {
   /** 今天刚打的精力分（几小时内）：今天剩下的时段按它来，不按历史平均 */
   todayEnergy?: number;
+  /** 用户手动调过顺序的日子：日期 → 任务 id 的先后顺序 */
+  dayOrder?: Record<string, string[]>;
+  /** 顺延过来的任务 id：没手动调过顺序的日子里排在最前面 */
+  firstIds?: string[];
   startDate: string; // YYYY-MM-DD
   days: number;
   dayStartMin: number; // 例如 8*60
@@ -531,6 +535,8 @@ export function generateSchedule(
     if (remaining > 0 || missedDeadline) unscheduled.push(task);
   }
 
+  resequenceDays(items, days, pinnedIds, opts);
+
   // 项目缓冲：在最后一个有 DDL 的日子留出缓冲块（可视化）
   const lastDay = days[days.length - 1];
   if (bufferMin > 0) {
@@ -612,3 +618,72 @@ export function fmtRange(startMin: number, endMin: number): string {
 }
 
 export { hmToMinutes, minutesToHM, energyLevel };
+
+/**
+ * 同一天里自动排的任务按指定顺序重新排开始 / 结束时间：
+ * - 手动调过顺序的日子（dayOrder）按用户的顺序；
+ * - 没调过的，顺延过来的任务（firstIds）排在最前面，其他保持原来的先后。
+ * 只动自动排的任务块；固定日程、定了几点的任务、玩的时间都不动，空档里从原来最早那块的时间起依次排，块之间留休息。
+ * 排不下（比如中间被固定日程隔开、放不进去）就保持原样。
+ */
+export function resequenceDays(items: ScheduleItem[], days: string[], pinnedIds: Set<string>, opts: ScheduleOptions) {
+  const first = new Set(opts.firstIds ?? []);
+  for (const d of days) {
+    const manual = opts.dayOrder?.[d];
+    if (!manual?.length && !first.size) continue;
+    const movable = items
+      .filter(i => i.type === 'task' && i.date === d && i.taskId && !pinnedIds.has(i.taskId))
+      .sort((a, b) => a.startMin - b.startMin);
+    if (movable.length < 2) continue;
+    const groups: { taskId: string; blocks: ScheduleItem[]; pos: number }[] = [];
+    for (const b of movable) {
+      const g = groups.find(x => x.taskId === b.taskId);
+      if (g) g.blocks.push(b);
+      else groups.push({ taskId: b.taskId as string, blocks: [b], pos: groups.length });
+    }
+    if (groups.length < 2) continue;
+    const rank = (g: (typeof groups)[number]) => {
+      if (manual?.length) {
+        const i = manual.indexOf(g.taskId);
+        return i >= 0 ? i : 1000 + g.pos;
+      }
+      return (first.has(g.taskId) ? 0 : 1000) + g.pos;
+    };
+    const desired = groups.slice().sort((a, b) => rank(a) - rank(b));
+    if (desired.every((g, i) => g === groups[i])) continue;
+
+    const floor = movable[0].startMin;
+    const movableSet = new Set(movable);
+    const busy: Interval[] = items
+      .filter(i => i.date === d && i.type !== 'buffer' && !movableSet.has(i))
+      .map(i => ({ start: i.startMin, end: i.endMin + (i.type === 'task' ? opts.breakMin : 0) }));
+    // 原来排到多晚就最多排到多晚（不超过一天结束），不额外占用别的空档
+    const ceil = Math.max(opts.dayEndMin, ...movable.map(b => b.endMin));
+    let free = subtract([{ start: floor, end: ceil }], busy);
+    const placed: { b: ScheduleItem; start: number; end: number }[] = [];
+    let cursor = floor;
+    let ok = true;
+    for (const g of desired) {
+      for (const b of g.blocks) {
+        const len = b.endMin - b.startMin;
+        const iv = free.find(f => Math.max(f.start, cursor) + len <= f.end);
+        if (!iv) {
+          ok = false;
+          break;
+        }
+        const s = Math.max(iv.start, cursor);
+        placed.push({ b, start: s, end: s + len });
+        free = subtract(free, [{ start: s, end: s + len }]);
+        cursor = s + len + opts.breakMin;
+      }
+      if (!ok) break;
+    }
+    if (!ok) continue;
+    for (const p of placed) {
+      p.b.startMin = p.start;
+      p.b.endMin = p.end;
+      p.b.id = `task-${p.b.taskId}-${p.start}-${p.end}-${d}`;
+      p.b.slotKey = slotKeyOfMinute(p.start);
+    }
+  }
+}

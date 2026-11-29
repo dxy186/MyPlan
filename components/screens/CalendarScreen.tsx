@@ -103,6 +103,8 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
   const [itemStyles, setItemStyles] = useState<Record<string, CalendarStyle>>({});
   // 自动排进各天的任务块（浅灰斜体显示，和自己写的事项区分）
   const [scheduled, setScheduled] = useState<ScheduleItem[]>([]);
+  // 顺延过来的任务（前面的日子没做完）
+  const [carriedIds, setCarriedIds] = useState<Set<string>>(new Set());
   // 用 ▲▼ 手动调过顺序的日子（其余日子按时间排）
   const [manualDays, setManualDays] = useState<Set<string>>(new Set());
   useEffect(() => {
@@ -233,6 +235,7 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
         // 子任务没设截止日的，跟父任务的截止日
         const eff = (t: PlanTask) => t.due ?? (t.parentId ? byId.get(t.parentId)?.due : undefined);
         setScheduledDue(new Map(refs.filter(r => !!eff(r.task)).map(r => [r.task.id, eff(r.task) as string])));
+        setCarriedIds(new Set(refs.filter(r => r.task.carriedAt && !r.task.done).map(r => r.task.id)));
       }
       const sch = await loadJSON<ScheduleResult | null>(KEYS.schedule, null);
       setScheduled((sch?.items ?? []).filter(i => i.type === 'task' && !!i.taskId));
@@ -592,6 +595,26 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
     for (const [id, order] of Object.entries(orderMap)) nextStyles[id] = { ...nextStyles[id], order };
     setItemStyles(nextStyles);
     await saveCalendarStyles(nextStyles);
+  };
+
+  // 自动排的任务上移 / 下移：记下这天的顺序，重新排这天各任务的开始 / 结束时间
+  const moveAuto = async (taskId: string, dir: -1 | 1) => {
+    if (!currentEditDate) return;
+    const autos = scheduledFor(currentEditDate, new Set(sortItems(calendarItems.filter(ci => ci.date === currentEditDate)).map(i => i.id)));
+    const idx = autos.findIndex(a => a.taskId === taskId);
+    const j = idx + dir;
+    if (idx < 0 || j < 0 || j >= autos.length) return;
+    const base: string[] = [];
+    for (const i of scheduled.filter(x => x.date === currentEditDate).sort((x, y) => x.startMin - y.startMin))
+      if (i.taskId && !base.includes(i.taskId)) base.push(i.taskId);
+    const a = base.indexOf(autos[idx].taskId);
+    const b = base.indexOf(autos[j].taskId);
+    if (a < 0 || b < 0) return;
+    [base[a], base[b]] = [base[b], base[a]];
+    const st = await loadPlanState();
+    st.dayOrder = { ...(st.dayOrder ?? {}), [currentEditDate]: base };
+    await commitState(st);
+    await loadCalendarItems();
   };
 
   // 打开事项编辑面板
@@ -986,6 +1009,7 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
                           <Text style={[styles.noteItemText, { color: '#222' }]}>
                             <PriDot q={entry.a.quadrant} size={11} />
                             {entry.a.title}
+                            {carriedIds.has(entry.a.taskId) ? <Text style={styles.carriedTag}>  ↪ 顺延</Text> : null}
                           </Text>
                           <Text style={styles.noteItemDate}>
                             🗓 自动排在{' '}
@@ -1001,6 +1025,22 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
                             })()}
                           </Text>
                         </View>
+                        {/* 调整顺序：这天自动排的任务之间换位置，开始 / 结束时间跟着重排 */}
+                        {autosForSelectedDay.length > 1 && (() => {
+                          const k = autosForSelectedDay.findIndex(x => x.taskId === entry.a.taskId);
+                          const top = k <= 0;
+                          const bottom = k >= autosForSelectedDay.length - 1;
+                          return (
+                            <View style={styles.orderCol}>
+                              <TouchableOpacity onPress={() => moveAuto(entry.a.taskId, -1)} disabled={top}>
+                                <Text style={[styles.arrowText, top && styles.arrowDisabled]}>▲</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity onPress={() => moveAuto(entry.a.taskId, 1)} disabled={bottom}>
+                                <Text style={[styles.arrowText, bottom && styles.arrowDisabled]}>▼</Text>
+                              </TouchableOpacity>
+                            </View>
+                          );
+                        })()}
                         <TouchableOpacity onPress={() => startTimerFor(entry.a.taskId, entry.a.minutes)} style={styles.rowBtn}>
                           <Text style={styles.playText}>▶</Text>
                         </TouchableOpacity>
@@ -1343,6 +1383,7 @@ const styles = StyleSheet.create({
   progressBarFill: { backgroundColor: '#1976D2', height: '100%', borderRadius: 3 },
   progressTitle: { fontSize: 13, color: '#1976D2', fontWeight: '600' },
   progressStats: { fontSize: 12, color: '#5776A5', marginLeft: 8, fontWeight: '600' },
+  carriedTag: { fontSize: 11, color: '#A0789E', fontWeight: '600' },
   dayCell: {
     alignItems: 'flex-start',
     justifyContent: 'flex-start',

@@ -350,6 +350,8 @@ export type PlanTask = {
   split?: boolean;
   /** 子任务所属的父任务 id */
   parentId?: string;
+  /** 前面的日子排了却没做完、顺延过来的（哪天发现的）：排程时排在当天其他任务前面 */
+  carriedAt?: string;
   createdAt: string;
 };
 
