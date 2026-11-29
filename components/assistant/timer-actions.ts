@@ -3,9 +3,8 @@
  */
 import { useEffect, useState } from 'react';
 
-import { spentByTask } from '@/app/utils/planning';
 import { GapTimer, TIMER_CHANGED_EVENT, loadGapTimer, recordGapTimer, saveGapTimer } from './gap';
-import { allTasks, celebrate, commitState, loadPlanState, setTaskDone } from './plan-store';
+import { allTasks, celebrate, commitState, loadPlanState, setTaskDone, spentByTask } from './plan-store';
 
 /** 打开「这段计时怎么处理」的弹窗（任何页面上的「进行中」按钮都发这个） */
 export const TIMER_ASK_EVENT = 'myplan:timer-ask';
