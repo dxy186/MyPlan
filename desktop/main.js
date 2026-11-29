@@ -699,14 +699,19 @@ if (!app.requestSingleInstanceLock()) {
     createTray();
     registerHotkey(currentHotkey());
     // 换了版本：清掉旧版本留下的网页缓存（只清缓存，不动你的数据 localStorage）
+    // 同一个版本号重新打包也算换版本：用版本号 + 网页文件的打包时间做标记
+    let buildId = app.getVersion();
+    try {
+      buildId += '-' + Math.round(fs.statSync(path.join(__dirname, 'dist', 'index.html')).mtimeMs);
+    } catch {}
     const clearOld =
-      ds.lastVersion !== app.getVersion()
+      ds.lastVersion !== buildId
         ? Promise.all([
             session.defaultSession.clearCache(),
             session.defaultSession.clearStorageData({ storages: ['serviceworkers', 'cachestorage', 'shadercache'] }),
           ])
             .catch(() => {})
-            .then(() => saveDesktopSettings({ ...loadDesktopSettings(), lastVersion: app.getVersion() }))
+            .then(() => saveDesktopSettings({ ...loadDesktopSettings(), lastVersion: buildId }))
         : Promise.resolve();
     clearOld.then(() => createWindow()).catch((err) => {
       dialog.showErrorBox('MyPlan 启动失败', String((err && err.message) || err));
