@@ -632,7 +632,8 @@ export function resequenceDays(items: ScheduleItem[], days: string[], pinnedIds:
     const manual = opts.dayOrder?.[d];
     if (!manual?.length && !first.size) continue;
     const movable = items
-      .filter(i => i.type === 'task' && i.date === d && i.taskId && !pinnedIds.has(i.taskId))
+      // 手动调过顺序的日子：定了几点的任务也跟着用户的顺序走（用户亲手调的顺序优先）
+      .filter(i => i.type === 'task' && i.date === d && i.taskId && (manual?.length || !pinnedIds.has(i.taskId)))
       .sort((a, b) => a.startMin - b.startMin);
     if (movable.length < 2) continue;
     const groups: { taskId: string; blocks: ScheduleItem[]; pos: number }[] = [];
@@ -663,9 +664,13 @@ export function resequenceDays(items: ScheduleItem[], days: string[], pinnedIds:
     const placed: { b: ScheduleItem; start: number; end: number }[] = [];
     let cursor = floor;
     let ok = true;
+    // 第 k 块不早于原来第 k 块的开始时间：只换顺序，不把下午的整体挤到上午
+    const slotStarts = movable.map(b => b.startMin);
+    let k = 0;
     for (const g of desired) {
       for (const b of g.blocks) {
         const len = b.endMin - b.startMin;
+        cursor = Math.max(cursor, slotStarts[k++] ?? cursor);
         const iv = free.find(f => Math.max(f.start, cursor) + len <= f.end);
         if (!iv) {
           ok = false;
@@ -684,6 +689,7 @@ export function resequenceDays(items: ScheduleItem[], days: string[], pinnedIds:
       p.b.endMin = p.end;
       p.b.id = `task-${p.b.taskId}-${p.start}-${p.end}-${d}`;
       p.b.slotKey = slotKeyOfMinute(p.start);
+      if (pinnedIds.has(p.b.taskId as string) && p.b.note && !p.b.note.includes('截止')) p.b.note = '按你调的顺序重新排了时间';
     }
   }
 }
