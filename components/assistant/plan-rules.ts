@@ -50,7 +50,7 @@ export function mentionsDay(text: string, date: string, today: string): boolean 
   );
 }
 
-type Slot = { label: string; date?: string; startTime?: string; minutes: number; ref: Record<string, unknown> };
+type Slot = { label: string; date?: string; startTime?: string; minutes: number; ref: Record<string, unknown>; step?: boolean };
 
 /** 把方案里每一个「哪天几点做多久」拿出来 */
 function slotsOf(actions: unknown[]): Slot[] {
@@ -63,7 +63,7 @@ function slotsOf(actions: unknown[]): Slot[] {
       out.push({ label: String(a.title ?? '子任务'), date: a.date, startTime: a.startTime, minutes: Number(a.estimateMin) || 0, ref: a });
     if (a.type === 'split_task' && Array.isArray(a.steps))
       for (const st of a.steps)
-        out.push({ label: String(st?.title ?? '一步'), date: st?.date, startTime: st?.startTime, minutes: Number(st?.estimateMin) || 0, ref: st });
+        out.push({ label: String(st?.title ?? '一步'), date: st?.date, startTime: st?.startTime, minutes: Number(st?.estimateMin) || 0, ref: st, step: true });
   }
   return out;
 }
@@ -76,7 +76,8 @@ export function planViolations(actions: unknown[], se: RuleSettings | null | und
   for (const s of slotsOf(actions)) {
     if (se.restDayWeekday !== null && se.restDayWeekday !== undefined && isDate(s.date) && weekdayOf(s.date) === se.restDayWeekday && !mentionsDay(userText, s.date, today))
       out.push(`「${s.label}」排在 ${s.date.slice(5)}（${WK[se.restDayWeekday]}），${WK[se.restDayWeekday]}是休息日，用户没要求这天做`);
-    if (s.minutes > se.maxFocusMin && s.startTime)
+    // 整个任务（没拆）超过的系统会自动切块；拆出来的一步太长才要 AI 改
+    if (s.step && s.minutes > se.maxFocusMin && s.startTime)
       out.push(`「${s.label}」一段 ${s.minutes} 分钟，超过一次最多专注 ${se.maxFocusMin} 分钟：拆成每步不超过 ${se.maxFocusMin} 分钟的几步，步与步之间至少隔 ${se.breakMin} 分钟`);
     const st = toMin(s.startTime);
     if (st !== null) {
@@ -147,4 +148,46 @@ export function parseTimeInput(v: string): string | null {
   const mi = Number(m[2]);
   if (h > 24 || mi > 59) return null;
   return `${String(h).padStart(2, '0')}:${String(mi).padStart(2, '0')}`;
+}
+
+/** 用户这句话有没有要求拆分 */
+export const ASKED_SPLIT = /拆|分步|细化|分解|步骤|分成.{0,4}(步|段|部分)|切成/;
+
+/**
+ * 用户没要求拆，AI 却用了 split_task：新任务改回一个 add_task（总时长 = 各步相加，从第一步那天开始）；
+ * 拆已有任务的直接去掉。返回去掉 / 合并了哪些。
+ */
+export function unsplitUnlessAsked(actions: Record<string, any>[], userText: string): { actions: Record<string, any>[]; notes: string[] } {
+  if (ASKED_SPLIT.test(userText)) return { actions, notes: [] };
+  const notes: string[] = [];
+  const out: Record<string, any>[] = [];
+  for (const a of actions) {
+    if (a?.type !== 'split_task' || !Array.isArray(a.steps)) {
+      out.push(a);
+      continue;
+    }
+    if (a.taskId) {
+      notes.push(`AI 想把一个已有任务拆成 ${a.steps.length} 步，没拆`);
+      continue;
+    }
+    const steps = a.steps as Record<string, any>[];
+    const total = steps.reduce((n, st) => n + (Number(st?.estimateMin) || 0), 0) || 60;
+    const firstDate = a.notBefore ?? steps.map(st => st?.date).filter(isDate).sort()[0];
+    const first = steps.find(st => st?.date === firstDate);
+    out.push({
+      type: 'add_task',
+      title: String(a.title ?? steps[0]?.title ?? '任务'),
+      estimateMin: total,
+      energyCost: steps[0]?.energyCost ?? 'medium',
+      ...(a.due ? { due: a.due } : {}),
+      ...(firstDate ? { notBefore: firstDate } : {}),
+      ...(a.startTime ?? first?.startTime ? { startTime: a.startTime ?? first?.startTime } : {}),
+      ...(a.tag ? { tag: a.tag } : {}),
+      ...(a.quadrant ? { quadrant: a.quadrant } : {}),
+      ...(a.goal ? { goal: a.goal } : {}),
+      ...(a.exact ? { exact: true } : {}),
+    });
+    notes.push(`「${a.title ?? '任务'}」没拆，作为一个任务（共 ${total} 分钟）`);
+  }
+  return { actions: out, notes };
 }
