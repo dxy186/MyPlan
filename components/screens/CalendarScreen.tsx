@@ -34,6 +34,7 @@ import { startTaskTimer } from '@/components/assistant/gap';
 import { allTasks } from '@/components/assistant/plan-store';
 
 import CalendarTopBar, { SCHEDULE_UPDATED_EVENT } from './CalendarTopBar';
+import { openTimerAsk, useRunningTimer } from '@/components/assistant/timer-actions';
 import HabitStrip from './HabitStrip';
 import { EVENTS_CHANGED_EVENT, ImportantEvent, addEvent, deleteEvent, eventsOn, loadEvents, yearsSince } from '@/components/data/events';
 import QuickSyntaxGuide from '@/components/data/QuickSyntaxGuide';
@@ -103,6 +104,7 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
   const [itemStyles, setItemStyles] = useState<Record<string, CalendarStyle>>({});
   // 自动排进各天的任务块（浅灰斜体显示，和自己写的事项区分）
   const [scheduled, setScheduled] = useState<ScheduleItem[]>([]);
+  const running = useRunningTimer();
   // 顺延过来的任务（前面的日子没做完）
   const [carriedIds, setCarriedIds] = useState<Set<string>>(new Set());
   // 用 ▲▼ 手动调过顺序的日子（其余日子按时间排）
@@ -1041,9 +1043,15 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
                             </View>
                           );
                         })()}
-                        <TouchableOpacity onPress={() => startTimerFor(entry.a.taskId, entry.a.minutes)} style={styles.rowBtn}>
-                          <Text style={styles.playText}>▶</Text>
-                        </TouchableOpacity>
+                        {running?.taskId === entry.a.taskId ? (
+                          <TouchableOpacity onPress={openTimerAsk} style={styles.runningPill}>
+                            <Text style={styles.runningPillText}>⏱ 进行中</Text>
+                          </TouchableOpacity>
+                        ) : (
+                          <TouchableOpacity onPress={() => startTimerFor(entry.a.taskId, entry.a.minutes)} style={styles.rowBtn}>
+                            <Text style={styles.playText}>▶</Text>
+                          </TouchableOpacity>
+                        )}
                         <TouchableOpacity
                           onPress={() => {
                             setModalVisible(false);
@@ -1130,7 +1138,11 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
                           </TouchableOpacity>
                         </View>
                         {/* 开始计时 */}
-                        {!item.completed && (
+                        {!item.completed && running?.taskId === item.id ? (
+                          <TouchableOpacity onPress={openTimerAsk} style={styles.runningPill}>
+                            <Text style={styles.runningPillText}>⏱ 进行中</Text>
+                          </TouchableOpacity>
+                        ) : !item.completed && (
                           <TouchableOpacity onPress={() => startTimerFor(item.id)} style={styles.rowBtn}>
                             <Text style={styles.playText}>▶</Text>
                           </TouchableOpacity>
@@ -1383,6 +1395,8 @@ const styles = StyleSheet.create({
   progressBarFill: { backgroundColor: '#1976D2', height: '100%', borderRadius: 3 },
   progressTitle: { fontSize: 13, color: '#1976D2', fontWeight: '600' },
   progressStats: { fontSize: 12, color: '#5776A5', marginLeft: 8, fontWeight: '600' },
+  runningPill: { backgroundColor: '#7E57C2', borderRadius: 14, paddingVertical: 4, paddingHorizontal: 8, marginLeft: 4 },
+  runningPillText: { color: '#fff', fontSize: 12, fontWeight: '700' },
   carriedTag: { fontSize: 11, color: '#A0789E', fontWeight: '600' },
   dayCell: {
     alignItems: 'flex-start',

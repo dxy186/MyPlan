@@ -211,7 +211,10 @@ export async function afterEnergyLogged(): Promise<string> {
   return '';
 }
 
-export function replan(state: PlanState, now = new Date()): ScheduleResult {
+/** 正在计时的任务（排程时把它钉在开始计时的那一刻，不当成「错过了」往后顺延） */
+export type RunningInfo = { taskId: string; startAt: string };
+
+export function replan(state: PlanState, now = new Date(), running?: RunningInfo | null): ScheduleResult {
   const deferIds = new Set(lowEnergyDeferrals(state, now).map(t => t.id));
   const tomorrowStr = addDays(toDateStr(now), 1);
   const spent = spentByTask(state.timeLogs);
@@ -244,6 +247,10 @@ export function replan(state: PlanState, now = new Date()): ScheduleResult {
       })(),
       // 刚打卡精力偏低：今天不排难的，挪到明天以后（这是临时的，精力回来或者过了今天就恢复）
       ...(deferIds.has(r.task.id) ? { notBefore: tomorrowStr } : {}),
+      // 正在计时：钉在今天开始计时的时间，从那一刻起排剩下的（做着做着不会被挪走）
+      ...(running && running.taskId === r.task.id && localDayOf(running.startAt) === todayStr()
+        ? { notBefore: todayStr(), startMin: minuteOfIso(running.startAt), running: true }
+        : {}),
       // 已经做过一部分的任务，只排剩下的（至少留 15 分钟收尾）
       estimateMin: Math.max(
         15,
@@ -265,6 +272,15 @@ export function replan(state: PlanState, now = new Date()): ScheduleResult {
  * 找出「前面的日子排了、没做完、顺延过来」的任务，标上 carriedAt（做完就不再算）。
  * 依据：上一次保存的排程里，这个任务有排在今天之前的块。
  */
+function localDayOf(iso: string) {
+  const d = new Date(iso);
+  return toDateStr(d);
+}
+function minuteOfIso(iso: string) {
+  const d = new Date(iso);
+  return d.getHours() * 60 + d.getMinutes();
+}
+
 export function markCarried(state: PlanState, prev: ScheduleResult | null, today = todayStr()): number {
   if (!prev?.items?.length) return 0;
   const past = new Set(prev.items.filter(i => i.type === 'task' && i.taskId && i.date < today).map(i => i.taskId as string));
@@ -924,7 +940,8 @@ export async function saveState(state: PlanState): Promise<void> {
 /** 保存应用后的状态，并从现在起重新排程 */
 export async function commitState(state: PlanState): Promise<ScheduleResult> {
   markCarried(state, await loadJSON<ScheduleResult | null>(KEYS.schedule, null));
-  const schedule = replan(state);
+  const running = await loadJSON<RunningInfo | null>('@myplan__gap_timer', null);
+  const schedule = replan(state, new Date(), running);
   await saveState(state);
   await setMany([[KEYS.schedule, JSON.stringify(schedule)]]);
   return schedule;

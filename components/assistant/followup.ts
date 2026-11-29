@@ -74,7 +74,7 @@ function workedDuring(logs: TimeLog[], taskId: string, date: string, startMin: n
 }
 
 /** 旧排程里今天已经结束、却没有计时也没完成的任务块 */
-export function findMissed(old: ScheduleResult | null, state: PlanState, now = new Date()): ScheduleItem[] {
+export function findMissed(old: ScheduleResult | null, state: PlanState, now = new Date(), runningTaskId?: string): ScheduleItem[] {
   if (!old) return [];
   const today = todayStr();
   const cur = minuteNow(now);
@@ -88,6 +88,8 @@ export function findMissed(old: ScheduleResult | null, state: PlanState, now = n
       i.endMin <= cur &&
       exists.has(i.taskId) &&
       !done.has(i.taskId) &&
+      // 正在做的不算错过
+      i.taskId !== runningTaskId &&
       !workedDuring(state.timeLogs, i.taskId, i.date, i.startMin, i.endMin)
   );
 }

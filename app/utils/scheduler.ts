@@ -372,7 +372,7 @@ export function generateSchedule(
   for (const task of byCreated) {
     const d = task.notBefore;
     if (task.startMin === undefined || !d || !days.includes(d)) continue;
-    if (d === start && opts.notBeforeMin !== undefined && task.startMin < opts.notBeforeMin) continue;
+    if (d === start && opts.notBeforeMin !== undefined && task.startMin < opts.notBeforeMin && !task.running) continue;
     const dur = Math.max(5, task.exact ? task.estimateMin : calibrateEstimate(task.estimateMin, opts.speedFactor));
     // 定了几点的任务也遵守「一次最多专注」：超过就从那个时间起切成几块，中间按「块之间休息」隔开
     const wd = weekdayOf(d);
