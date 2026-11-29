@@ -599,7 +599,7 @@ export default function AssistantScreen() {
         buildContext(fresh, schedule, new Date(), habitsForAi(insights, fresh.memories ?? [])) +
         `\n\n## 接下来 30 天的重要事件（只是标记，不是任务）\n${upcoming.length ? upcoming.join('\n') : '（没有）'}`;
       const pendingNote = carried.length
-        ? `\n\n（注意：上一个方案用户还没点「应用」，系统会把它自动并进这次的方案，里面已有这些操作：${JSON.stringify(carried)}。你只需要输出这次新要求的操作；如果新要求是要改掉或取消上面的某一项，就在 reply 里说明，系统会以你这次的操作为准再追加。）`
+        ? `\n\n（注意：上一个方案用户还没点「应用」，里面是这些操作：${JSON.stringify(carried)}。如果这次要调整安排，请输出一份**完整的最新方案**：上一个方案里还需要的操作照抄进来、要改的改好、不要的直接不写——系统会用你这次的方案整个替换上一个，只给用户看最新这一版。如果这次只是提问、不改安排，actions 留空，上一个方案会原样保留。）`
         : '';
       const personaTone = chatPersonaPrompt(await loadPersona());
       // 作息限制每次都贴在这句话后面（放在最后，AI 最不容易忽略；也防止它照抄以前的方案）
@@ -776,8 +776,8 @@ export default function AssistantScreen() {
         }
       }
       // 去掉和上次方案重复的操作（AI 有时会把上一个方案再写一遍）
-      const seen = new Set(carried.map(a => JSON.stringify(a)));
-      const actions = [...carried, ...fresh2.filter(a => !seen.has(JSON.stringify(a)))];
+      // 每次只给最新的一版：这次有新方案就整个替换上一个；只是提问没给方案，就保留上一个
+      const actions = fresh2.length ? fresh2 : carried;
       let reply = result.reply.trim() || (actions.length ? '我拟了一个调整方案，请确认。' : '');
       if (reply && fixedTimes.length)
         reply += `\n\n（App 提示：AI 定的 ${[...new Set(fixedTimes)].join('、')} 不符合你的作息或和固定日程撞了，已经自动挪开；具体几点以日历上显示的为准。）`;
@@ -824,7 +824,7 @@ export default function AssistantScreen() {
         setProposal(null);
         return;
       }
-      if (carried.length && fresh2.length) reply += `\n（上一个还没应用的 ${carried.length} 项也一起放进了这个方案。）`;
+      if (carried.length && fresh2.length) reply += `\n（这是改好的最新一版，替换了上一个还没应用的方案。）`;
       // AI 自己写了这句就不再重复加
       reply = reply.replace(/^[ \t]*👉?[ \t]*点下面的「应用」后才会生效。?[ \t]*$/gm, '').trimEnd();
       if (actions.length) reply += '\n👉 点下面的「应用」后才会生效。';
