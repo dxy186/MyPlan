@@ -63,7 +63,7 @@ import {
   reasonSummary,
 } from './followup';
 import { confirmAsync } from '@/components/ui/confirm';
-import { moveOffRestDays, planViolations } from './plan-rules';
+import { moveOffRestDays, planViolations, unsplitUnlessAsked } from './plan-rules';
 import ProposalEdit from './ProposalEdit';
 
 export const ASSISTANT_HISTORY_KEY = '@myplan_assistant_history';
@@ -665,8 +665,9 @@ export default function AssistantScreen() {
         );
       }
       // 方案违反作息设置（休息日、一段太长、太早太晚、没留休息）：把问题列给 AI，让它改一次
+      // （先把没要求的拆分合回去再检查，免得为了拆出来的步骤白白重问一次）
       {
-        const bad = planViolations(result.actions, se, text, todayStr());
+        const bad = planViolations(unsplitUnlessAsked(result.actions as any[], text + quoteNote).actions, se, text, todayStr());
         if (bad.length) {
           const fixed = normalizeAiResult(
             await callChatJSON<unknown>(
@@ -686,6 +687,9 @@ export default function AssistantScreen() {
           if (fixed.reply.trim() || fixed.actions.length) result = fixed;
         }
       }
+      // 用户没说要拆，AI 却拆成了子任务：合回一个任务
+      const unsplit = unsplitUnlessAsked(result.actions as any[], text + quoteNote);
+      result = { ...result, actions: unsplit.actions as AssistantAction[] };
       const fresh2 = result.actions.map(a =>
         // 保险：AI 把 DDL / 作业 / 考试这类记成了重要事件 → 改回 DDL 任务
         a.type === 'add_event' && DDL_LIKE.test(String((a as any).title || ''))
@@ -760,6 +764,8 @@ export default function AssistantScreen() {
       let reply = result.reply.trim() || (actions.length ? '我拟了一个调整方案，请确认。' : '');
       if (reply && fixedTimes.length)
         reply += `\n\n（App 提示：AI 定的 ${[...new Set(fixedTimes)].join('、')} 不符合你的作息或和固定日程撞了，已经自动挪开；具体几点以日历上显示的为准。）`;
+      if (reply && unsplit.notes.length)
+        reply += `\n\n（App 提示：${unsplit.notes.join('；')}。系统会按「一次最多专注」自动分段排进日程；要拆成具体步骤就跟我说「拆一下」。）`;
       if (reply && movedRest.length)
         reply += `\n\n（App 提示：休息日不排任务，${movedRest.join('、')}。要在休息日做就直接说那天。）`;
       {
