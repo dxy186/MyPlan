@@ -249,10 +249,26 @@ function quitApp() {
   app.quit();
 }
 
+/** 只留一个窗口：除了 keep 以外的 MyPlan 窗口全部关掉（防止提醒 / 换玻璃窗口时多出一个窗口） */
+function closeOtherWindows(keep) {
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (w === keep || w.isDestroyed()) continue;
+    try {
+      w.removeAllListeners('close');
+      w.destroy();
+    } catch {}
+  }
+}
+
 function showWindow() {
-  if (!mainWindow) {
-    createWindow();
-    return;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    // 引用丢了但窗口其实还在（比如藏在托盘里）：直接用它，不再新开一个
+    const alive = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed());
+    if (alive) mainWindow = alive;
+    else {
+      createWindow();
+      return;
+    }
   }
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
@@ -350,7 +366,7 @@ function stopFlash() {
   if (mainWindow) mainWindow.flashFrame(false);
 }
 function startFlash() {
-  if (!flashOn() || !mainWindow) return;
+  if (!flashOn() || !mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isFocused() && mainWindow.isVisible()) return;
   // 收在托盘里时任务栏上没有图标：先把窗口以「最小化」放回任务栏（不抢焦点），图标才能闪
   if (!mainWindow.isVisible()) {
@@ -437,7 +453,16 @@ function createTray() {
 let glassOn = loadDesktopSettings().glass === true;
 let savedBounds = null;
 
+let creating = null;
 async function createWindow(bounds) {
+  // 正在建窗口时又被叫了一次（提醒、托盘、快捷键同时触发）：等那一个，不重复建
+  if (creating && !bounds) return creating;
+  creating = createWindowInner(bounds).finally(() => {
+    creating = null;
+  });
+  return creating;
+}
+async function createWindowInner(bounds) {
   const glass = glassOn;
   mainWindow = new BrowserWindow({
     width: (bounds && bounds.width) || 1100,
@@ -497,6 +522,8 @@ async function createWindow(bounds) {
   });
 
   const thisWin = mainWindow;
+  // 保证同一时间只有这一个窗口
+  if (!bounds) closeOtherWindows(thisWin);
   thisWin.on('focus', () => stopFlash());
   thisWin.on('closed', () => {
     // 换玻璃 / 普通窗口时旧窗口会被关掉，不能把新窗口清掉
@@ -633,10 +660,17 @@ if (!app.requestSingleInstanceLock()) {
     const b = old.isMaximized() ? savedBounds || old.getNormalBounds() : old.getBounds();
     const visible = old.isVisible();
     old.removeAllListeners('close');
-    createWindow(b).then(() => {
-      if (visible) mainWindow.show();
-      old.destroy();
-    });
+    createWindow(b)
+      .then(() => {
+        if (visible) mainWindow.show();
+      })
+      .finally(() => {
+        // 不管新窗口建得顺不顺利，旧窗口都关掉；只留最新的一个
+        try {
+          if (!old.isDestroyed()) old.destroy();
+        } catch {}
+        if (mainWindow && !mainWindow.isDestroyed()) closeOtherWindows(mainWindow);
+      });
   });
   // 系统剪贴板里的图片（微信截图等，网页拿不到时用）
   ipcMain.on('myplan:clipboard-image', (e) => {
