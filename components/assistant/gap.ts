@@ -264,6 +264,12 @@ export async function recordGapTimer(t: GapTimer, end = new Date()): Promise<num
   };
   await saveJSON(KEYS.timeLogs, [log, ...logs]);
   await saveGapTimer(null);
+  // 告诉全应用「一段做完了」：弹出「累不累 / 专注吗」的快速打分
+  if (typeof window !== 'undefined' && window.dispatchEvent && minutes >= 10)
+    window.dispatchEvent(new CustomEvent(BLOCK_ENDED_EVENT, { detail: { taskId: t.taskId, title: t.title, minutes } }));
   return minutes;
 }
+
+/** 一段计时结束（记下来了）：detail = { taskId, title, minutes } */
+export const BLOCK_ENDED_EVENT = 'myplan:block-ended';
 

@@ -1067,6 +1067,20 @@ export function buildContext(
       lines.push(
         `此刻精力：${en.score} 分（${minutesToHM(new Date(en.createdAt).getHours() * 60 + new Date(en.createdAt).getMinutes())} 刚打卡）${en.score <= ENERGY_LOW ? '——偏低，今天别排费脑的，安排和建议都要轻一点' : en.score >= ENERGY_HIGH ? '——状态很好，可以先做难的' : ''}`
       );
+    // 今天的早安卡和做完各段后的感受（精力管理：安排和建议要参考这些）
+    const todayLogs = state.energyLogs.filter(l => l.date === today);
+    const mo = todayLogs.find(l => l.source === 'morning');
+    if (mo)
+      lines.push(
+        `今天早安卡：${mo.sleepHours !== undefined ? `昨晚睡 ${mo.sleepHours} 小时，` : ''}${mo.sleepScore !== undefined ? `手环睡眠得分 ${mo.sleepScore}，` : ''}${mo.restingHr !== undefined ? `静息心率 ${mo.restingHr}，` : ''}起床后清醒程度 ${mo.kss}/9（1 最清醒、9 最困），折合精力 ${mo.score} 分`
+      );
+    const bl = todayLogs.filter(l => l.source === 'block').slice(0, 4);
+    if (bl.length)
+      lines.push(
+        `今天做完各段后的感受（新→旧）：${bl
+          .map(l => `${l.note ?? ''}：累 ${l.fatigue}/5${l.focus ? `、专注 ${l.focus}/5` : ''}`)
+          .join('；')}`
+      );
   }
 
   lines.push('（以下是此刻的真实数据：用户可能在日历 / 任务页手动增删改过，和对话历史对不上时以这里为准）');
