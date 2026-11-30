@@ -1,35 +1,134 @@
 /**
- * 精力打卡弹窗（全应用，不管在哪个页面）：
+ * 秘书式主动跟进（全应用弹窗，不管在哪个页面）：
  * - 早上第一次打开：早安卡（睡了多久、手环睡眠得分、静息心率、起床后清醒程度）
- * - 每段计时结束（10 分钟以上）：累不累、专注吗
- * 打完马上按此刻精力重新排今天（低就把费脑的往后挪，高就往前提）。
+ * - 一段做完（计时结束），或者排好的一段时间过去了（没计时）：
+ *   问「做得怎么样 / 做了多少」→ 记进展（写进时间记录和复盘，按实际速度改预估），
+ *   顺便问「累不累 / 专注吗」→ 按此刻精力重排今天。
  */
-import React, { useEffect, useState } from 'react';
-import { Modal, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { Modal, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
-import { BLOCK_ENDED_EVENT } from './gap';
+import { KEYS, TimeLog, loadJSON, minutesToHM, saveJSON, todayStr } from '@/app/utils/planning';
+import type { ScheduleResult } from '@/app/utils/scheduler';
+import { BLOCK_ENDED_EVENT, loadGapTimer } from './gap';
 import { FATIGUE, FOCUS, KSS, needMorning, saveBlockCheck, saveMorning, skipMorning } from './energy-check';
-import { afterEnergyLogged, allTasks, loadPlanState } from './plan-store';
+import {
+  AssistantAction,
+  afterEnergyLogged,
+  allTasks,
+  applyActions,
+  celebrate,
+  commitState,
+  loadPlanState,
+  recordProgressLogs,
+} from './plan-store';
 
-type Block = { taskId: string; title: string; minutes: number };
+type Follow = {
+  taskId: string;
+  title: string;
+  /** timer：刚计时结束（分钟已经记了）；schedule：排好的时间过去了、没计时 */
+  source: 'timer' | 'schedule';
+  minutes: number;
+  /** 计时时已经点了「整个做完了」 */
+  done?: boolean;
+  startMin?: number;
+  endMin?: number;
+};
+type Progress = 'done' | 'block' | 'part' | 'none';
 
-function Chips<T extends number>({ items, value, onPick, wide }: { items: { v: T; label: string }[]; value?: T; onPick: (v: T) => void; wide?: boolean }) {
+const RATIOS = [
+  { v: 0.1, label: '一点点' },
+  { v: 0.25, label: '1/4' },
+  { v: 0.33, label: '1/3' },
+  { v: 0.5, label: '一半' },
+  { v: 0.67, label: '2/3' },
+  { v: 0.75, label: '3/4' },
+  { v: 0.9, label: '快做完' },
+];
+const SPENT = [15, 30, 45, 60];
+
+const WATCH_KEY = '@myplan__follow_watch';
+type WatchItem = { id: string; taskId: string; title: string; startMin: number; endMin: number };
+type Watch = { date: string; items: WatchItem[]; asked: string[] };
+
+function Chips<T extends string | number>({
+  items,
+  value,
+  onPick,
+  wide,
+}: {
+  items: { v: T; label: string }[];
+  value?: T;
+  onPick: (v: T) => void;
+  wide?: boolean;
+}) {
   return (
     <View style={styles.chips}>
       {items.map(i => (
-        <TouchableOpacity key={i.v} style={[styles.chip, wide && styles.chipWide, value === i.v && styles.chipOn]} onPress={() => onPick(i.v)}>
-          <Text style={[styles.chipText, value === i.v && styles.chipTextOn]}>
-            {i.v} {i.label}
-          </Text>
+        <TouchableOpacity key={String(i.v)} style={[styles.chip, wide && styles.chipWide, value === i.v && styles.chipOn]} onPress={() => onPick(i.v)}>
+          <Text style={[styles.chipText, value === i.v && styles.chipTextOn]}>{i.label}</Text>
         </TouchableOpacity>
       ))}
     </View>
   );
 }
 
+const nowMin = () => {
+  const d = new Date();
+  return d.getHours() * 60 + d.getMinutes();
+};
+
+/** 盯着今天排好的任务段：过了结束时间、没计时、没做完的，拿出来问一次 */
+async function nextScheduleFollow(): Promise<Follow | null> {
+  const today = todayStr();
+  let w = await loadJSON<Watch | null>(WATCH_KEY, null);
+  if (!w || w.date !== today) w = { date: today, items: [], asked: [] };
+  const sch = await loadJSON<ScheduleResult | null>(KEYS.schedule, null);
+  const cur = nowMin();
+  // 记下今天还没结束的段（之后重排会把错过的段挪走，所以要提前记住它原来的时间）
+  for (const i of sch?.items ?? []) {
+    if (i.date !== today || i.type !== 'task' || !i.taskId || i.endMin <= cur) continue;
+    if (!w.items.some(x => x.id === i.id)) w.items.push({ id: i.id, taskId: i.taskId, title: i.title, startMin: i.startMin, endMin: i.endMin });
+  }
+  w.items = w.items.filter(x => x.endMin > cur - 120);
+  await saveJSON(WATCH_KEY, w);
+
+  const timer = await loadGapTimer();
+  const st = await loadPlanState();
+  const doneIds = new Set(allTasks(st.goals).filter(r => r.task.done).map(r => r.task.id));
+  const logs = await loadJSON<TimeLog[]>(KEYS.timeLogs, []);
+  const loggedNear = (it: WatchItem) =>
+    logs.some(l => {
+      if (l.taskId !== it.taskId) return false;
+      const s = new Date(l.startAt);
+      const e = new Date(l.endAt || l.startAt);
+      if (todayStr() !== today) return false;
+      const sm = s.getHours() * 60 + s.getMinutes();
+      const em = e.getHours() * 60 + e.getMinutes();
+      return s.toDateString() === new Date().toDateString() && sm < it.endMin + 30 && em > it.startMin - 30;
+    });
+  for (const it of w.items) {
+    if (it.endMin > cur || cur - it.endMin > 60) continue; // 刚结束 1 小时内的才问
+    if (w.asked.includes(it.id)) continue;
+    // 同一个任务今天已经问过就不重复问
+    if (w.asked.some(id => w!.items.find(x => x.id === id)?.taskId === it.taskId)) continue;
+    if (timer?.taskId === it.taskId || doneIds.has(it.taskId) || loggedNear(it)) {
+      w.asked.push(it.id);
+      continue;
+    }
+    w.asked.push(it.id);
+    await saveJSON(WATCH_KEY, w);
+    return { taskId: it.taskId, title: it.title, source: 'schedule', minutes: it.endMin - it.startMin, startMin: it.startMin, endMin: it.endMin };
+  }
+  await saveJSON(WATCH_KEY, w);
+  return null;
+}
+
 export default function EnergyCheckHost() {
-  const [mode, setMode] = useState<'morning' | 'block' | null>(null);
-  const [block, setBlock] = useState<Block | null>(null);
+  const [mode, setMode] = useState<'morning' | 'follow' | null>(null);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const [f, setF] = useState<Follow | null>(null);
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
   // 早安卡
@@ -37,24 +136,42 @@ export default function EnergyCheckHost() {
   const [sleepScore, setSleepScore] = useState('');
   const [hr, setHr] = useState('');
   const [kss, setKss] = useState<number | undefined>();
-  // 做完一段
+  // 跟进
+  const [progress, setProgress] = useState<Progress | undefined>();
+  const [ratio, setRatio] = useState<number | undefined>();
+  const [note, setNote] = useState('');
+  const [spent, setSpent] = useState<number | undefined>();
   const [fatigue, setFatigue] = useState<number | undefined>();
   const [focus, setFocus] = useState<number | undefined>();
 
+  const openFollow = (x: Follow) => {
+    setF(x);
+    setProgress(x.done ? 'done' : undefined);
+    setRatio(undefined);
+    setNote('');
+    setSpent(undefined);
+    setFatigue(undefined);
+    setFocus(undefined);
+    setMsg('');
+    setMode('follow');
+  };
+
   useEffect(() => {
-    const check = async () => {
-      if (await needMorning()) setMode(m => m ?? 'morning');
+    const tick = async () => {
+      if (modeRef.current) return;
+      if (await needMorning()) {
+        setMode(m => m ?? 'morning');
+        return;
+      }
+      const x = await nextScheduleFollow();
+      if (x && !modeRef.current) openFollow(x);
     };
-    check();
-    const id = setInterval(check, 10 * 60000);
+    tick();
+    const id = setInterval(tick, 60000);
     const onBlock = (e: Event) => {
-      const d = (e as CustomEvent<Block>).detail;
+      const d = (e as CustomEvent<Follow>).detail;
       if (!d?.taskId) return;
-      setBlock(d);
-      setFatigue(undefined);
-      setFocus(undefined);
-      setMsg('');
-      setMode('block');
+      openFollow({ ...d, source: 'timer' });
     };
     window.addEventListener(BLOCK_ENDED_EVENT, onBlock);
     return () => {
@@ -65,13 +182,25 @@ export default function EnergyCheckHost() {
 
   if (!mode) return null;
 
-  const finish = async (save: () => Promise<number>) => {
+  const close = (delay = 0) => (delay ? setTimeout(() => setMode(null), delay) : setMode(null));
+
+  const num = (s: string) => {
+    const n = Number(s.replace(/[^0-9.]/g, ''));
+    return s.trim() && isFinite(n) ? n : undefined;
+  };
+
+  const saveMorningCard = async () => {
     setBusy(true);
     try {
-      const score = await save();
-      const note = await afterEnergyLogged();
-      setMsg(`已记下（此刻精力约 ${score} 分）。${note}`);
-      setTimeout(() => setMode(null), note ? 4500 : 1500);
+      const score = await saveMorning({
+        kss: kss as number,
+        sleepHours: num(hours),
+        sleepScore: num(sleepScore) !== undefined ? Math.min(100, num(sleepScore) as number) : undefined,
+        restingHr: num(hr),
+      });
+      const n = await afterEnergyLogged();
+      setMsg(`已记下（今天起点精力约 ${score} 分）。${n}`);
+      close(n ? 4500 : 1500);
     } catch (e: any) {
       setMsg(`出错了：${e?.message || e}`);
     } finally {
@@ -79,97 +208,170 @@ export default function EnergyCheckHost() {
     }
   };
 
-  const num = (s: string) => {
-    const n = Number(s.replace(/[^0-9.]/g, ''));
-    return s.trim() && isFinite(n) ? n : undefined;
+  const saveFollow = async () => {
+    if (!f) return;
+    setBusy(true);
+    try {
+      const out: string[] = [];
+      // 1) 进展
+      const fromSchedule = f.source === 'schedule';
+      const actions: AssistantAction[] = [];
+      if (progress === 'done' && !f.done) {
+        if (fromSchedule) actions.push({ type: 'log_progress', taskId: f.taskId, note: '按计划做完', minutes: f.minutes });
+        actions.push({ type: 'complete_task', taskId: f.taskId });
+      } else if (progress === 'block') {
+        actions.push({ type: 'log_progress', taskId: f.taskId, note: note.trim() || '这段按计划做完了', ...(fromSchedule ? { minutes: f.minutes } : {}) });
+      } else if (progress === 'part') {
+        actions.push({
+          type: 'log_progress',
+          taskId: f.taskId,
+          note: note.trim() || `只做了一部分（约 ${Math.round((ratio ?? 0.5) * 100)}%）`,
+          ...(ratio ? { doneRatio: ratio } : {}),
+          ...(fromSchedule ? { minutes: spent ?? Math.round(f.minutes / 2) } : {}),
+        });
+      }
+      if (actions.length) {
+        const st = await loadPlanState();
+        const { next, changes } = applyActions(st, actions);
+        await commitState(next);
+        await recordProgressLogs(actions);
+        out.push(...changes.filter(c => c.ok).map(c => c.summary));
+        if (progress === 'done') celebrate(f.title);
+      } else if (progress === 'none') {
+        out.push('好，这段没做，已经往后排了。');
+        await commitState(await loadPlanState());
+      }
+      // 2) 精力
+      if (fatigue) {
+        const st = await loadPlanState();
+        const cost = allTasks(st.goals).find(r => r.task.id === f.taskId)?.task.energyCost;
+        const score = await saveBlockCheck({ taskId: f.taskId, title: f.title, minutes: f.minutes, fatigue, focus, cost });
+        const n = await afterEnergyLogged();
+        out.push(`此刻精力约 ${score} 分。${n}`);
+      }
+      setMsg(out.join('\n') || '好的。');
+      close(3500);
+    } catch (e: any) {
+      setMsg(`出错了：${e?.message || e}`);
+    } finally {
+      setBusy(false);
+    }
   };
+
+  const canSave =
+    mode === 'follow' &&
+    (progress !== undefined || fatigue !== undefined) &&
+    !(progress === 'part' && !ratio && !note.trim());
+
+  const progressItems: { v: Progress; label: string }[] = [
+    { v: 'done', label: '✅ 这个任务做完了' },
+    { v: 'block', label: '这段按计划做完了' },
+    { v: 'part', label: '只做了一部分' },
+    ...(f?.source === 'schedule' ? [{ v: 'none' as Progress, label: '没做，往后排' }] : []),
+  ];
 
   return (
     <Modal transparent visible animationType="fade" onRequestClose={() => setMode(null)}>
       <View style={styles.mask}>
         <View style={styles.card}>
-          {mode === 'morning' ? (
-            <>
-              <Text style={styles.title}>☀️ 早安，先看看今天的状态</Text>
-              <Text style={styles.sub}>今天排多少、什么时候做难的，会按这个来。手环上的数可以照抄，不知道的空着。</Text>
-              <View style={styles.inRow}>
-                <Text style={styles.label}>昨晚睡了</Text>
-                <TextInput style={styles.input} value={hours} onChangeText={setHours} placeholder="7.5" placeholderTextColor="#B0BEC5" keyboardType="decimal-pad" />
-                <Text style={styles.label}>小时</Text>
-                <Text style={[styles.label, { marginLeft: 12 }]}>睡眠得分</Text>
-                <TextInput style={styles.input} value={sleepScore} onChangeText={setSleepScore} placeholder="0–100" placeholderTextColor="#B0BEC5" keyboardType="number-pad" />
-                <Text style={[styles.label, { marginLeft: 12 }]}>静息心率</Text>
-                <TextInput style={styles.input} value={hr} onChangeText={setHr} placeholder="次/分" placeholderTextColor="#B0BEC5" keyboardType="number-pad" />
-              </View>
-              <Text style={styles.q}>起床后现在有多清醒？</Text>
-              <Chips items={KSS} value={kss} onPick={setKss} wide />
-              {msg ? <Text style={styles.msg}>{msg}</Text> : null}
-              <View style={styles.btnRow}>
-                <TouchableOpacity
-                  style={[styles.primary, (!kss || busy) && styles.disabled]}
-                  disabled={!kss || busy}
-                  onPress={() =>
-                    finish(() =>
-                      saveMorning({
-                        kss: kss as number,
-                        sleepHours: num(hours),
-                        sleepScore: num(sleepScore) !== undefined ? Math.min(100, num(sleepScore) as number) : undefined,
-                        restingHr: num(hr),
-                      })
-                    )
-                  }
-                >
-                  <Text style={styles.primaryText}>记下，开始今天</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.skip}
-                  onPress={async () => {
-                    await skipMorning();
-                    setMode(null);
-                  }}
-                >
-                  <Text style={styles.skipText}>今天跳过</Text>
-                </TouchableOpacity>
-              </View>
-            </>
-          ) : (
-            <>
-              <Text style={styles.title}>✅ 这段做完了</Text>
-              <Text style={styles.sub}>
-                「{block?.title}」做了 {block?.minutes} 分钟。现在感觉怎么样？（用来判断接下来排难的还是轻松的）
-              </Text>
-              <Text style={styles.q}>累不累</Text>
-              <Chips items={FATIGUE} value={fatigue} onPick={setFatigue} />
-              <Text style={styles.q}>刚才专注吗（可不选）</Text>
-              <Chips items={FOCUS} value={focus} onPick={setFocus} />
-              {msg ? <Text style={styles.msg}>{msg}</Text> : null}
-              <View style={styles.btnRow}>
-                <TouchableOpacity
-                  style={[styles.primary, (!fatigue || busy) && styles.disabled]}
-                  disabled={!fatigue || busy}
-                  onPress={() =>
-                    finish(async () => {
-                      const st = await loadPlanState();
-                      const cost = allTasks(st.goals).find(r => r.task.id === block?.taskId)?.task.energyCost;
-                      return saveBlockCheck({
-                        taskId: block?.taskId as string,
-                        title: block?.title ?? '',
-                        minutes: block?.minutes ?? 0,
-                        fatigue: fatigue as number,
-                        focus,
-                        cost,
-                      });
-                    })
-                  }
-                >
-                  <Text style={styles.primaryText}>记下</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.skip} onPress={() => setMode(null)}>
-                  <Text style={styles.skipText}>跳过</Text>
-                </TouchableOpacity>
-              </View>
-            </>
-          )}
+          <ScrollView>
+            {mode === 'morning' ? (
+              <>
+                <Text style={styles.title}>☀️ 早安，先看看今天的状态</Text>
+                <Text style={styles.sub}>今天排多少、什么时候做难的，会按这个来。手环上的数可以照抄，不知道的空着。</Text>
+                <View style={styles.inRow}>
+                  <Text style={styles.label}>昨晚睡了</Text>
+                  <TextInput style={styles.input} value={hours} onChangeText={setHours} placeholder="7.5" placeholderTextColor="#B0BEC5" keyboardType="decimal-pad" />
+                  <Text style={styles.label}>小时</Text>
+                  <Text style={[styles.label, { marginLeft: 12 }]}>睡眠得分</Text>
+                  <TextInput style={styles.input} value={sleepScore} onChangeText={setSleepScore} placeholder="0–100" placeholderTextColor="#B0BEC5" keyboardType="number-pad" />
+                  <Text style={[styles.label, { marginLeft: 12 }]}>静息心率</Text>
+                  <TextInput style={styles.input} value={hr} onChangeText={setHr} placeholder="次/分" placeholderTextColor="#B0BEC5" keyboardType="number-pad" />
+                </View>
+                <Text style={styles.q}>起床后现在有多清醒？</Text>
+                <Chips items={KSS.map(k => ({ v: k.v, label: `${k.v} ${k.label}` }))} value={kss} onPick={setKss} wide />
+                {msg ? <Text style={styles.msg}>{msg}</Text> : null}
+                <View style={styles.btnRow}>
+                  <TouchableOpacity style={[styles.primary, (!kss || busy) && styles.disabled]} disabled={!kss || busy} onPress={saveMorningCard}>
+                    <Text style={styles.primaryText}>记下，开始今天</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.skip}
+                    onPress={async () => {
+                      await skipMorning();
+                      setMode(null);
+                    }}
+                  >
+                    <Text style={styles.skipText}>今天跳过</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            ) : (
+              <>
+                <Text style={styles.title}>{f?.source === 'schedule' ? '🕘 这段时间过去了' : '✅ 这段结束了'}</Text>
+                <Text style={styles.sub}>
+                  {f?.source === 'schedule'
+                    ? `「${f?.title}」原定 ${minutesToHM(f?.startMin ?? 0)}–${minutesToHM(f?.endMin ?? 0)}，做得怎么样？`
+                    : `「${f?.title}」做了 ${f?.minutes} 分钟${f?.done ? '，已经标成完成 🎉' : '，做得怎么样？'}`}
+                </Text>
+                {!f?.done && (
+                  <>
+                    <Chips items={progressItems} value={progress} onPick={setProgress} />
+                    {progress === 'part' && (
+                      <>
+                        <Text style={styles.q}>这个任务大概完成了多少？</Text>
+                        <Chips items={RATIOS} value={ratio} onPick={setRatio} />
+                        <TextInput
+                          style={[styles.input, styles.noteInput]}
+                          value={note}
+                          onChangeText={setNote}
+                          placeholder="具体做了什么（可不填），比如：7 页学了 2 页"
+                          placeholderTextColor="#B0BEC5"
+                        />
+                        {f?.source === 'schedule' && (
+                          <>
+                            <Text style={styles.q}>大概做了多久？</Text>
+                            <Chips items={SPENT.map(m => ({ v: m, label: `${m} 分钟` }))} value={spent} onPick={setSpent} />
+                          </>
+                        )}
+                        <Text style={styles.hint}>会按你的实际速度重新算剩下要多久，并记进复盘。</Text>
+                      </>
+                    )}
+                    {progress === 'block' && (
+                      <TextInput
+                        style={[styles.input, styles.noteInput]}
+                        value={note}
+                        onChangeText={setNote}
+                        placeholder="做了什么（可不填），比如：学完第 1–7 页"
+                        placeholderTextColor="#B0BEC5"
+                      />
+                    )}
+                  </>
+                )}
+                {progress !== 'none' && (
+                  <>
+                    <Text style={styles.q}>现在累不累（可不选）</Text>
+                    <Chips items={FATIGUE.map(x => ({ v: x.v, label: `${x.v} ${x.label}` }))} value={fatigue} onPick={setFatigue} />
+                    {fatigue ? (
+                      <>
+                        <Text style={styles.q}>刚才专注吗（可不选）</Text>
+                        <Chips items={FOCUS.map(x => ({ v: x.v, label: `${x.v} ${x.label}` }))} value={focus} onPick={setFocus} />
+                      </>
+                    ) : null}
+                  </>
+                )}
+                {msg ? <Text style={styles.msg}>{msg}</Text> : null}
+                <View style={styles.btnRow}>
+                  <TouchableOpacity style={[styles.primary, (!canSave || busy) && styles.disabled]} disabled={!canSave || busy} onPress={saveFollow}>
+                    <Text style={styles.primaryText}>记下</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.skip} onPress={() => setMode(null)}>
+                    <Text style={styles.skipText}>跳过</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
+          </ScrollView>
         </View>
       </View>
     </Modal>
@@ -178,13 +380,15 @@ export default function EnergyCheckHost() {
 
 const styles = StyleSheet.create({
   mask: { flex: 1, backgroundColor: 'rgba(20, 16, 40, 0.35)', justifyContent: 'center', alignItems: 'center', padding: 20 },
-  card: { width: 560, maxWidth: '100%' as unknown as number, backgroundColor: '#fff', borderRadius: 16, padding: 20 },
+  card: { width: 580, maxWidth: '100%' as unknown as number, maxHeight: '90%' as unknown as number, backgroundColor: '#fff', borderRadius: 16, padding: 20 },
   title: { fontSize: 18, fontWeight: '700', color: '#4A2E7A', marginBottom: 6 },
   sub: { fontSize: 13, color: '#607D8B', lineHeight: 19, marginBottom: 8 },
   q: { fontSize: 13, color: '#37474F', fontWeight: '600', marginTop: 12, marginBottom: 6 },
+  hint: { fontSize: 12, color: '#90A4AE', marginTop: 6 },
   inRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginTop: 4 },
   label: { fontSize: 13, color: '#37474F' },
   input: { width: 64, borderWidth: 1, borderColor: '#D6E0EE', borderRadius: 8, paddingVertical: 5, paddingHorizontal: 8, fontSize: 14, textAlign: 'center' },
+  noteInput: { width: '100%' as unknown as number, textAlign: 'left', marginTop: 8 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: { borderWidth: 1, borderColor: '#D1C4E9', borderRadius: 14, paddingVertical: 5, paddingHorizontal: 10, backgroundColor: '#FAF7FF' },
   chipWide: { minWidth: 150 },
