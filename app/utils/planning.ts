@@ -177,6 +177,21 @@ export type EnergyLog = {
   meaning: number; // 意义精力 1-10
   score: number; // 5 维度加权总分 0-10
   note?: string;
+  /** 早安卡：起床后清醒程度（卡罗林斯卡嗜睡量表 1 非常清醒 … 9 非常困） */
+  kss?: number;
+  /** 早安卡：手环给的睡眠得分（0-100） */
+  sleepScore?: number;
+  /** 早安卡：静息心率 */
+  restingHr?: number;
+  /** 每段做完后的打分：累不累（1 很轻松 … 5 很累）、专注（1 很散 … 5 很专注） */
+  fatigue?: number;
+  focus?: number;
+  /** 这条记录从哪来：morning 早安卡 / block 做完一段后 / quick 今天页一键 */
+  source?: 'morning' | 'block' | 'quick' | 'full';
+  /** 做完一段后打分时：是哪个任务、做了多久、耗能等级 */
+  taskId?: string;
+  blockMin?: number;
+  cost?: 'high' | 'medium' | 'low';
   createdAt: string;
 };
 
