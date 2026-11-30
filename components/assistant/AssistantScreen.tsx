@@ -65,6 +65,7 @@ import {
 } from './followup';
 import { confirmAsync } from '@/components/ui/confirm';
 import { recordProgressLogs, todayFreeSlots } from './plan-store';
+import { HISTORY_APPENDED_EVENT } from './briefing';
 import { allowedRestDays, moveOffRestDays, planViolations, stepOrderViolations, unsplitUnlessAsked } from './plan-rules';
 import ProposalEdit from './ProposalEdit';
 
@@ -509,12 +510,16 @@ export default function AssistantScreen() {
 
   useEffect(() => {
     reload();
-    (async () => {
+    const loadHist = async () => {
       try {
         const raw = await AsyncStorage.getItem(ASSISTANT_HISTORY_KEY);
         if (raw) setHistory(JSON.parse(raw));
       } catch {}
-    })();
+    };
+    loadHist();
+    // 早晚简报等从别处加进对话的消息：重新读一下
+    window.addEventListener(HISTORY_APPENDED_EVENT, loadHist);
+    return () => window.removeEventListener(HISTORY_APPENDED_EVENT, loadHist);
   }, [reload]);
 
   // Ctrl+K 聚焦输入框

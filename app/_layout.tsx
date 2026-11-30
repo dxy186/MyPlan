@@ -1,5 +1,6 @@
 import TimerWatcher from '../components/assistant/TimerWatcher';
 import EnergyCheckHost from '../components/assistant/EnergyCheckHost';
+import BriefingHost from '../components/assistant/BriefingHost';
 import React, { useEffect, useMemo, useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 
@@ -301,6 +302,7 @@ export default function RootLayout() {
       <ReminderService />
       <TimerWatcher />
       <EnergyCheckHost />
+      <BriefingHost />
       <BreakdownHost />
       <CelebrationHost />
       <ConfirmHost />
