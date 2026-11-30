@@ -1408,7 +1408,7 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
 const styles = StyleSheet.create({
   // flexGrow + 不收缩：日历比窗口高时，底色跟着一起往下延伸（否则超出的部分没有底色，会出现明暗交界）
   container: { flexGrow: 1, flexShrink: 0, flexBasis: 'auto', backgroundColor: '#F8FAFC', paddingTop: 5 },
-  progressCard: { flexDirection: 'row', alignItems: 'center', marginLeft: 'auto', paddingLeft: 12 },
+  progressCard: { flexDirection: 'row', alignItems: 'center', marginLeft: 12 },
   progressBarBg: { width: 110, height: 6, backgroundColor: 'rgba(25, 118, 210, 0.15)', borderRadius: 3, overflow: 'hidden', marginLeft: 8 },
   progressBarFill: { backgroundColor: '#1976D2', height: '100%', borderRadius: 3 },
   progressTitle: { fontSize: 13, color: '#1976D2', fontWeight: '600' },

@@ -63,6 +63,10 @@ export type ScheduleResult = {
 export type ScheduleOptions = {
   /** 今天刚打的精力分（几小时内）：今天剩下的时段按它来，不按历史平均 */
   todayEnergy?: number;
+  /** 每天费脑（高耗能）任务最多排多少分钟；0 / 不填 = 不限 */
+  maxHighMinPerDay?: number;
+  /** 今天的费脑上限（按今天的精力算过的）；不填就用 maxHighMinPerDay */
+  highCapToday?: number;
   /** 用户手动调过顺序的日子：日期 → 任务 id 的先后顺序 */
   dayOrder?: Record<string, string[]>;
   /** 顺延过来的任务 id：没手动调过顺序的日子里排在最前面 */
@@ -433,6 +437,9 @@ export function generateSchedule(
     pinnedIds.add(task.id);
   }
   if (pinnedIds.size) ordered.splice(0, ordered.length, ...ordered.filter(t => !pinnedIds.has(t.id)));
+  // 每天已经排了多少分钟费脑的（定了时间的先算进去）
+  const highUsed = new Map<string, number>();
+  for (const i of items) if (i.type === 'task' && i.energyCost === 'high') highUsed.set(i.date, (highUsed.get(i.date) ?? 0) + i.endMin - i.startMin);
 
   for (const task of ordered) {
     let remaining = task.exact ? task.estimateMin : calibrateEstimate(task.estimateMin, opts.speedFactor);
@@ -482,21 +489,38 @@ export function generateSchedule(
         // 用户指定了「那天几点开始」：那天不早于这个时间，并且优先正好从这个时间开始
         const timeFloor = task.startMin !== undefined && task.notBefore === d ? task.startMin : 0;
         const curve = curves.get(d) as Record<EnergySlotKey, number>;
+        // 费脑任务每天有上限（截止就是这天的、定了这天几点的不受限；补截止的也不受限）
+        if (task.energyCost === 'high' && !pass.late && task.due !== d && !(timeFloor && task.notBefore === d)) {
+          const cap = d === start && opts.highCapToday !== undefined ? opts.highCapToday : opts.maxHighMinPerDay ?? 0;
+          if (cap > 0 && (highUsed.get(d) ?? 0) + Math.min(box, 30) > cap) continue;
+        }
         for (const g of gapsFor(d)) {
           // 有偏好时段时，只用空档与该时段重叠的部分
-          const from = Math.max(win ? Math.max(g.start, win.start) : g.start, depFloor, timeFloor);
+          const from0 = Math.max(win ? Math.max(g.start, win.start) : g.start, depFloor, timeFloor);
           const until = win ? Math.min(g.end, win.end) : g.end;
-          const length = until - from;
-          if (length < Math.min(box, opts.minFocusMin)) continue;
-          const slot = slotKeyOfMinute(from);
-          const score = matchScore(task.energyCost, curve[slot]);
-          // 越早越好：轻微惩罚靠后的日期；已经超过截止的要尽快补，惩罚加重
-          // 紧急的（重要紧急 / 不重要紧急）尽量排在最近的日子，并且越早越好
-          const urgent = quadrantRank(task.quadrant) <= 1;
-          const dayPenalty = -diffDays(start, d) * (pass.late ? 3 : urgent ? 3 : 0.25) - (urgent ? from / 600 : 0);
-          const pinBonus = timeFloor && from === timeFloor ? 100 : timeFloor ? 20 - (from - timeFloor) / 60 : 0;
-          if (!best || score + dayPenalty + pinBonus > best.score) {
-            best = { day: d, gap: g, from, score: score + dayPenalty + pinBonus };
+          // 疲劳：刚做完一段费脑的，紧接着不塞费脑的——可以在同一个空档里先歇 30 分钟再开始
+          const tryFroms = [from0];
+          if (task.energyCost === 'high' && opts.maxHighMinPerDay && !timeFloor) tryFroms.push(from0 + 30);
+          for (const from of tryFroms) {
+            const length = until - from;
+            if (length < Math.min(box, opts.minFocusMin)) continue;
+            const slot = slotKeyOfMinute(from);
+            let score = matchScore(task.energyCost, curve[slot]);
+            if (task.energyCost !== 'low' && opts.maxHighMinPerDay) {
+              const justHigh = items.some(
+                i => i.date === d && i.type === 'task' && i.energyCost === 'high' && i.endMin <= from && from - i.endMin <= opts.breakMin + 20
+              );
+              if (justHigh) score -= task.energyCost === 'high' ? 3 : 1;
+              else if (from !== from0) score -= 0.2; // 往后挪一点点的小代价
+            }
+            // 越早越好：轻微惩罚靠后的日期；已经超过截止的要尽快补，惩罚加重
+            // 紧急的（重要紧急 / 不重要紧急）尽量排在最近的日子，并且越早越好
+            const urgent = quadrantRank(task.quadrant) <= 1;
+            const dayPenalty = -diffDays(start, d) * (pass.late ? 3 : urgent ? 3 : 0.25) - (urgent ? from / 600 : 0);
+            const pinBonus = timeFloor && from === timeFloor ? 100 : timeFloor ? 20 - (from - timeFloor) / 60 : 0;
+            if (!best || score + dayPenalty + pinBonus > best.score) {
+              best = { day: d, gap: g, from, score: score + dayPenalty + pinBonus };
+            }
           }
         }
       }
@@ -527,6 +551,7 @@ export function generateSchedule(
         dayGaps.set(best.day, gaps);
       }
       remaining -= used.end - used.start;
+      if (task.energyCost === 'high') highUsed.set(best.day, (highUsed.get(best.day) ?? 0) + used.end - used.start);
       const prev = lastEnd.get(task.id);
       if (!prev || diffDays(prev.date, best.day) > 0 || (prev.date === best.day && used.end > prev.end)) {
         lastEnd.set(task.id, { date: best.day, end: used.end });
