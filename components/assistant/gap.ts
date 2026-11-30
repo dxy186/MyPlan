@@ -21,7 +21,7 @@ import {
 } from '@/app/utils/planning';
 import { ScheduleResult } from '@/app/utils/scheduler';
 
-import { PlanState, allTasks, effectiveSpeed, spentByTask } from './plan-store';
+import { PlanState, allTasks, commitState, effectiveSpeed, loadPlanState, spentByTask } from './plan-store';
 
 export type EnergyLevel = 'high' | 'medium' | 'low';
 
@@ -235,6 +235,14 @@ export async function saveGapTimer(t: GapTimer | null): Promise<void> {
 
 /** 从任意页面开始给某个任务计时（全应用只有这一个计时器） */
 export async function startTaskTimer(task: PlanTask, plannedMin?: number): Promise<GapTimer> {
+  if (plannedMin === undefined) {
+    // 没指定就按「一次最多专注」和剩下的量算一整段
+    try {
+      const st = await loadPlanState();
+      const left = Math.max(15, task.estimateMin - (spentByTask(st.timeLogs).get(task.id) ?? 0));
+      plannedMin = Math.min(left, st.settings.maxFocusMin || 90);
+    } catch {}
+  }
   const t: GapTimer = {
     taskId: task.id,
     title: task.title,
@@ -243,6 +251,10 @@ export async function startTaskTimer(task: PlanTask, plannedMin?: number): Promi
     estimateMin: task.estimateMin,
   };
   await saveGapTimer(t);
+  // 马上重排：这段从开始计时那一刻起算完整的时长，后面的安排跟着往后顺延
+  try {
+    await commitState(await loadPlanState());
+  } catch {}
   return t;
 }
 
