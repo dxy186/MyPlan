@@ -4,6 +4,7 @@
  * 2. 把 AI 返回的操作（新增/修改/完成任务、固定日程）应用到数据上，先预览、确认后再保存
  * 3. 按共用的作息设置，从「现在」开始重新排程
  */
+import { learnedPatterns } from './patterns';
 import { setMany } from '@/components/storage-batch';
 
 import {
@@ -1116,6 +1117,14 @@ export function buildContext(
       );
   }
 
+  {
+    const pats = learnedPatterns(
+      allTasks(state.goals).map(r => ({ task: r.task, group: r.goal.title })),
+      state.timeLogs,
+      state.energyLogs
+    );
+    if (pats.length) lines.push('', '## 从用户自己的数据里学到的规律（安排和估时直接用，不用他再说；他说的和这里冲突时以他说的为准）', ...pats.map(p => `- ${p}`), '');
+  }
   lines.push('（以下是此刻的真实数据：用户可能在日历 / 任务页手动增删改过，和对话历史对不上时以这里为准）');
   lines.push('', '## 未完成任务（id | 任务 | 所属目标 | 预估分钟 | 已投入分钟 | 耗能 | 截止 | 其他）');
   const refs = allTasks(state.goals);
