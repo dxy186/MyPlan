@@ -64,6 +64,7 @@ import {
   reasonSummary,
 } from './followup';
 import { confirmAsync } from '@/components/ui/confirm';
+import { recordProgressLogs, todayFreeSlots } from './plan-store';
 import { allowedRestDays, moveOffRestDays, planViolations, stepOrderViolations, unsplitUnlessAsked } from './plan-rules';
 import ProposalEdit from './ProposalEdit';
 
@@ -715,6 +716,25 @@ export default function AssistantScreen() {
       {
         const acts0 = unsplitUnlessAsked(result.actions as any[], text + quoteNote).actions;
         const bad = planViolations(acts0, se, text, todayStr(), restOk);
+        // 今天还有空档却全推到以后（用户没说今天不做了）：提醒 AI 先用今天剩下的时间
+        try {
+          const st0 = await loadPlanState();
+          const sch0 = await loadJSON<ScheduleResult | null>(KEYS.schedule, null);
+          const touched = new Set<string>();
+          for (const a of acts0 as any[]) if (a?.taskId) touched.add(a.taskId);
+          for (const r of allTasks(st0.goals)) if (r.task.parentId && touched.has(r.task.parentId)) touched.add(r.task.id);
+          const timed = (acts0 as any[]).flatMap(a =>
+            a?.type === 'split_task' && Array.isArray(a.steps) ? a.steps.map((s: any) => s?.date) : [a?.notBefore ?? a?.date]
+          );
+          const plansDates = timed.filter(Boolean).length > 0;
+          const usesToday = timed.includes(todayStr());
+          const free = todayFreeSlots(st0, sch0, new Date(), 30, touched);
+          const freeMin = free.reduce((n, f) => n + f.end - f.start, 0);
+          if (plansDates && !usesToday && freeMin >= 60 && !/今天(不|别|先不|就不|算了)|累|明天(再|开始)|休息/.test(text))
+            bad.push(
+              `今天还有 ${free.map(f => `${minutesToHM(f.start)}–${minutesToHM(f.end)}`).join('、')}（共 ${freeMin} 分钟）空着，方案却全排到以后了：截止近的事先用今天剩下的空档，再往后排（用户没说今天不做）`
+            );
+        } catch {}
         // 子任务的先后顺序不能被改乱（第 8–14 页不能跑到第 15–21 页后面）
         try {
           const before = await loadPlanState();
@@ -925,6 +945,8 @@ export default function AssistantScreen() {
       });
       setUndoableId(undoId);
       const sch = await commitState(preview.next);
+      // 「记录进展」写进时间记录（复盘里能看到这段只做了多少）
+      await recordProgressLogs(preview.chosen);
       for (const a of preview.chosen) {
         if (a.type === 'add_event' && String(a.title || '').trim() && /^\d{4}-\d{2}-\d{2}$/.test(String(a.date))) {
           await addEvent({ date: String(a.date), title: String(a.title), yearly: !!a.yearly || looksYearly(String(a.title)), time: a.time ? String(a.time) : undefined });

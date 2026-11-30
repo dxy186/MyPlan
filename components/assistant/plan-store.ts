@@ -346,6 +346,17 @@ export type AssistantAction =
   | { type: 'add_diary'; text: string; date?: string }
   | { type: 'add_event'; title: string; date: string; yearly?: boolean; time?: string }
   | { type: 'complete_task'; taskId: string }
+  | {
+      /** 记录进展：做了一部分（「只学了 2 页」）。会写进时间记录和复盘，并按实际速度改剩下的预估 */
+      type: 'log_progress';
+      taskId: string;
+      /** 进展说明，用用户的话写：「7 页只学了 2 页」 */
+      note: string;
+      /** 这次做了多少分钟（用户说了才填；已经用计时记过的不要重复填） */
+      minutes?: number;
+      /** 这个任务完成了几成（0–1），比如 7 页做了 2 页 = 0.29 */
+      doneRatio?: number;
+    }
   | { type: 'delete_task'; taskId: string }
   | {
       type: 'add_subtask';
@@ -709,6 +720,28 @@ export function applyActions(
           setChildrenDone(next.goals, ref.task.id, true);
           markGoalCompletion(ref.goal);
           changes.push({ action: a, ok: true, summary: `✅ 完成「${ref.task.title}」` });
+          break;
+        }
+        case 'log_progress': {
+          const ref = find(a.taskId);
+          if (!ref) throw new Error('找不到这个任务');
+          const note = String(a.note || '').trim() || '做了一部分';
+          const spentNow = (spentByTask(next.timeLogs).get(ref.task.id) ?? 0) + Math.max(0, Number(a.minutes) || 0);
+          ref.task.progressNote = `${todayStr().slice(5)} ${note}`;
+          let est = '';
+          const r = Number(a.doneRatio);
+          if (r > 0 && r < 1 && spentNow > 0) {
+            // 按实际速度：已投入 ÷ 完成比例 = 总共要多久
+            const total = Math.max(spentNow + 15, Math.round(spentNow / r));
+            ref.task.originalEstimateMin = ref.task.originalEstimateMin ?? ref.task.estimateMin;
+            ref.task.estimateMin = total;
+            est = `；按实际速度，预估改为共 ${total} 分钟（还要约 ${total - spentNow} 分钟）`;
+          }
+          changes.push({
+            action: a,
+            ok: true,
+            summary: `📝 记录进展「${ref.task.title}」：${note}${spentNow ? `（已投入 ${spentNow} 分钟）` : ''}${est}`,
+          });
           break;
         }
         case 'add_subtask': {
@@ -1093,7 +1126,7 @@ export function buildContext(
     .sort((a, b) => (a.task.due || '9999').localeCompare(b.task.due || '9999'))
     .slice(0, 80)
     .forEach(({ task: t, goal }) => {
-      const extra = [t.quadrant ? QUAD_CN[t.quadrant] : '', t.tag ? `#${t.tag}` : '', t.notBefore ? `${t.notBefore}${t.startMin !== undefined ? ` ${minutesToHM(t.startMin)}` : ''} 起` : '', t.window ? `偏好${WINDOW_CN[t.window]}` : '']
+      const extra = [t.progressNote ? `进展：${t.progressNote}` : '', t.quadrant ? QUAD_CN[t.quadrant] : '', t.tag ? `#${t.tag}` : '', t.notBefore ? `${t.notBefore}${t.startMin !== undefined ? ` ${minutesToHM(t.startMin)}` : ''} 起` : '', t.window ? `偏好${WINDOW_CN[t.window]}` : '']
         .filter(Boolean)
         .join(' ');
       lines.push(
@@ -1145,6 +1178,16 @@ export function buildContext(
     );
   lines.push(...(fixedLines.length ? fixedLines : ['（没有）']));
 
+  {
+    const free = todayFreeSlots(state, schedule, now);
+    const tot = free.reduce((n, f) => n + f.end - f.start, 0);
+    lines.push(
+      '',
+      '## 今天剩下的空档（从现在到收工，已避开固定日程、已排的任务和玩的时间）',
+      free.length ? `${free.map(f => `${minutesToHM(f.start)}–${minutesToHM(f.end)}`).join('、')}（共 ${tot} 分钟）` : '（今天没有空档了）'
+    );
+  }
+
   if (schedule) {
     const upcoming = schedule.items
       .filter(i => i.date > today || (i.date === today && i.endMin > nowMin))
@@ -1193,6 +1236,7 @@ reply 的写法：
 - {"type":"add_event","title":"妈妈生日","date":"YYYY-MM-DD","yearly":true,"time":"HH:MM（可省略）"}  （重要事件：只在日历上标出来）
 - {"type":"add_diary","text":"要写进日记的内容","date":"YYYY-MM-DD（默认今天，用户说了哪天才填）"}
 - {"type":"complete_task","taskId":"已有任务 id"}
+- {"type":"log_progress","taskId":"已有任务 id","note":"7 页只学了 2 页","doneRatio":0.29,"minutes":可选}  ← 做了一部分时用：记进时间记录和复盘，按实际速度改预估
 - {"type":"delete_task","taskId":"已有任务 id"}
 - {"type":"add_subtask","parentId":"已有任务 id","title":"新的一步","estimateMin":分钟,"energyCost":"high|medium|low","date":"YYYY-MM-DD（可省略）"}  （给已有任务加一个子任务，加在最后一步后面；还没拆过的任务会变成父任务。删子任务用 delete_task）
 - {"type":"add_fixed_event","title":"名称","date":"YYYY-MM-DD","start":"HH:MM","end":"HH:MM","kind":"course|meeting|ticket|other"}  （每周重复的用 "weekday":0-6 代替 date，0 是周日）
@@ -1205,7 +1249,11 @@ reply 的写法：
 2. 有明确时间点的事（上课、开会、聚会、看病）用 add_fixed_event；需要花时间去做、时间可以灵活安排的用 add_task。
 3. 新任务一律用 add_task 加成一个任务（不管多大），estimateMin 填总时长（宁可多估一点），有截止填 due、用户说了哪天开始填 notBefore；系统会按「一次最多专注」自动切成几段排进日程，不需要你拆。**只有两种情况用 split_task**：① 用户明确说「拆」「拆分」「分步」「细化」「分解」「列出步骤」；② 你给出了具体的时间表（哪天几点做哪一部分，比如「11/30 09:30–11:00 第 15–21 页」）——这时必须用 split_task，每一步都写 date、startTime、exact:true，标题写清楚做哪一部分，系统会拆成子任务放进各自的时间段。其他情况不要拆，也不要在 reply 里列「第 1 步、第 2 步」。
    - 子任务有先后顺序（第 1–7 页 → 第 8–14 页 → 第 15–21 页…，或者「先查资料再写」）：任何时候前面的一步都必须排在后面那步之前。挪动某一步（比如把今天那段推到明天）时，要检查它和前后步骤的时间：挪过去会跑到后面步骤之后的，就把后面的步骤一起往后顺，或者交换它们的内容/标题，保证「第 1–7 页」永远在「第 8–14 页」前面。改已有子任务的时间用 update_task（taskId + notBefore + startTime）。
-4. 用户说某事做完了 → complete_task；说做了一部分 → 用 update_task 把 estimateMin 改成「已投入 + 剩余」的总量。
+4. 用户说某事做完了 → complete_task；说做了一部分（「7 页只学了 2 页」「写了一半」）→ **先用 log_progress 记下进展**（note 用他的话，doneRatio 填完成了几成；他说了花多久才填 minutes，计时已经记过的别重复填），系统会按实际速度自动改剩下的预估；然后再安排剩下的部分。
+   - 像真人秘书一样：实际速度和原计划差很多时（比如计划 1 小时 5 页，实际 84 分钟 2 页），要按实际速度重新算剩下的量，**截止前排不下就直说**（差多少小时），并给 2–3 个选择（例如：加时间 / 只精读重点页其余略读 / 和老师确认），不要假装排得下。
+   - **改动越小越好**：只是某一段没做完，就只把剩下的量补进去（add_subtask 加一段，或 update_task 改那一段的时间），后面原本排好的步骤能不动就不动；不要把整个任务删掉重拆。
+   - **先用今天剩下的时间**：上下文里有「今天剩下的空档」。截止近的事，先把今天还能用的空档排上，再往后排；只有用户说「今天不做了 / 累了 / 明天再说」才整体往后推。
+   - reply 里写的日期和时间必须和 actions 完全一致，不要一边写 09:40–10:40、一边在 action 里写 84 分钟。
 5. 用户说「3 点开始写报告」「明天 9 点复习」这种做事的开始时间 → add_task/update_task 填 notBefore（那天）+ startTime；不要当成固定日程。用户说「放到上午/下午/晚上」→ window；「下周再做」「X 号以后」→ notBefore；「推迟」→ 改 due 或 notBefore。
 6. 要动脑的（写作、编程、复习难点）标 high；一般学习/整理标 medium；跑腿、回消息、杂事标 low。
 7. 日期用 YYYY-MM-DD，根据「现在」推算「明天」「周五」等。
@@ -1243,3 +1291,65 @@ reply 的写法：
 21. 用户消息里带「【引用开始】…【引用结束】」：那是他从聊天记录里选中的一段（多半是你之前给的方案）。这次要做的事以这段内容为依据：比如他说「细化一下」「把具体作业放进去」，就照引用里的日期和时间段来安排（规则 19、20），引用里写了几点到几点就用那个 startTime；引用的方案如果当时没点「应用」，当前数据里没有，就照引用的内容新加。
 22. 重新安排同一件事（用户又说了一遍、或说「重新排」「按 XX 再排一次」，比如又说「49 页 PPT 帮我排」），而当前数据里已经有这件事的任务 / 父任务：先用 delete_task 删掉旧的（拆过的就删父任务 id，子任务会一起删），再加新的；reply 里说一句「把原来那组 XX 换成了新的安排」。不要新旧两套同时留着。
 23. 安排具体时间前，先看「当前排程」和「未完成任务」里那天已经定了几点的事（比如 15:00 练琴、固定日程）：新任务的 startTime 不要和它们重叠，排在它们前后；实在要换，就在 reply 里说清楚。reply 里写的时间段要和 actions 的 startTime、estimateMin 对得上（比如 08:00–10:30 就是 150 分钟，不能写 3 小时）。`;
+
+/** 应用方案时：把「记录进展」写进时间记录（复盘能看到） */
+export async function recordProgressLogs(actions: AssistantAction[]): Promise<void> {
+  const ps = actions.filter((a): a is Extract<AssistantAction, { type: 'log_progress' }> => a.type === 'log_progress');
+  if (!ps.length) return;
+  const logs = await loadJSON<TimeLog[]>(KEYS.timeLogs, []);
+  const state = await loadPlanState();
+  const titleOf = new Map(allTasks(state.goals).map(r => [r.task.id, r.task.title]));
+  const now = new Date();
+  const today = todayStr();
+  for (const a of ps) {
+    const note = String(a.note || '').trim();
+    const min = Math.max(0, Math.round(Number(a.minutes) || 0));
+    if (min > 0) {
+      logs.unshift({
+        id: randomId(),
+        title: titleOf.get(a.taskId) ?? '任务',
+        taskId: a.taskId,
+        category: '任务',
+        startAt: new Date(now.getTime() - min * 60000).toISOString(),
+        endAt: now.toISOString(),
+        minutes: min,
+        note,
+        source: 'timer',
+        createdAt: now.toISOString(),
+      } as TimeLog);
+      continue;
+    }
+    // 没给分钟：把说明记到今天这个任务最近一条计时上
+    const last = logs.find(l => l.taskId === a.taskId && (l.startAt || l.createdAt || '').slice(0, 10) <= today && toDateStr(new Date(l.startAt || l.createdAt)) === today);
+    if (last) last.note = last.note ? `${last.note}；${note}` : note;
+  }
+  await saveJSON(KEYS.timeLogs, logs);
+}
+
+/** 今天从现在到收工（不含玩的时间）还空着的时段，至少 minLen 分钟 */
+export function todayFreeSlots(state: PlanState, schedule: ScheduleResult | null, now = new Date(), minLen = 20, ignoreTaskIds: Set<string> = new Set()) {
+  const se = state.settings;
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const start = Math.max(nowMin, se.dayStartMin);
+  const end = se.dayEndMin - Math.max(0, se.playMinPerDay || 0);
+  if (end - start < minLen) return [] as { start: number; end: number }[];
+  const today = todayStr();
+  const busy = [
+    ...(schedule?.items ?? [])
+      .filter(i => i.date === today && i.type !== 'buffer' && i.type !== 'play' && !(i.taskId && ignoreTaskIds.has(i.taskId)))
+      .map(i => ({ start: i.startMin, end: i.endMin + (i.type === 'task' ? se.breakMin : 0) })),
+    ...state.fixed
+      .filter(f => (f.date ? f.date === today : f.weekday === now.getDay()))
+      .map(f => ({ start: f.startMin, end: f.endMin })),
+  ].sort((a, b) => a.start - b.start);
+  const out: { start: number; end: number }[] = [];
+  let cur = start;
+  for (const b of busy) {
+    if (b.end <= cur) continue;
+    if (b.start > cur && b.start - cur >= minLen) out.push({ start: cur, end: Math.min(b.start, end) });
+    cur = Math.max(cur, b.end);
+    if (cur >= end) break;
+  }
+  if (end - cur >= minLen) out.push({ start: cur, end });
+  return out.filter(x => x.end - x.start >= minLen);
+}
