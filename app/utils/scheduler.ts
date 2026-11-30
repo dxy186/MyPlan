@@ -368,7 +368,8 @@ export function generateSchedule(
   // 其他自动排的任务会避开它。时间已经过去的，退回自动排。
   const pinnedIds = new Set<string>();
   // 先钉早就定好的，后定的和它撞了再往后挪
-  const byCreated = [...ordered].sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+  // 正在计时的任务最先钉（它占住从开始计时起的完整一段，后面撞上的定时任务往后顺延），其余按创建先后
+  const byCreated = [...ordered].sort((a, b) => Number(!!b.running) - Number(!!a.running) || (a.createdAt || '').localeCompare(b.createdAt || ''));
   for (const task of byCreated) {
     const d = task.notBefore;
     if (task.startMin === undefined || !d || !days.includes(d)) continue;

@@ -101,7 +101,7 @@ export default function CalendarTopBar({ right }: { right?: React.ReactNode } = 
   }
 
   const { current, next } = nowAndNext(schedule);
-  // 点 ▶ 直接给「正在」的任务开始计时（计划时长 = 这段排程剩下的分钟）
+  // 点 ▶ 直接给「正在」的任务开始计时：计划时长 = 这一段完整的长度（晚开始就整段往后顺延，不缩短）
   const startCurrent = async () => {
     if (!current?.taskId) return;
     setBusy(true);
@@ -109,9 +109,7 @@ export default function CalendarTopBar({ right }: { right?: React.ReactNode } = 
       const st = await loadPlanState();
       const ref = allTasks(st.goals).find(r => r.task.id === current.taskId);
       if (!ref || ref.task.done) return;
-      const now = new Date();
-      const left = Math.max(5, current.endMin - (now.getHours() * 60 + now.getMinutes()));
-      await startTaskTimer(ref.task, left);
+      await startTaskTimer(ref.task, Math.max(5, current.endMin - current.startMin));
       await load();
     } finally {
       setBusy(false);
