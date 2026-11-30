@@ -44,9 +44,12 @@ export default function CalendarTopBar({ right }: { right?: React.ReactNode } = 
     if (!timer) return;
     setBusy(true);
     try {
-      const minutes = await recordGapTimer(timer);
-      setAsk({ taskId: timer.taskId, title: timer.title, minutes });
+      // 记下这段；「做完了吗 / 做了多少 / 累不累」由全局的跟进弹窗来问
+      await recordGapTimer(timer);
       setTimer(null);
+      await commitState(await loadPlanState());
+      await load();
+      window.dispatchEvent(new Event(SCHEDULE_UPDATED_EVENT));
     } finally {
       setBusy(false);
     }

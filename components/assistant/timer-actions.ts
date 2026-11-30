@@ -51,7 +51,7 @@ export async function extendTimer(t: GapTimer, addMin: number): Promise<void> {
 
 /** 结束计时：记下这段时间；整个做完了就勾完成，否则剩下的从现在起重新排 */
 export async function stopTimer(t: GapTimer, done: boolean): Promise<number> {
-  const minutes = await recordGapTimer(t);
+  const minutes = await recordGapTimer(t, new Date(), { done });
   if (done) {
     await setTaskDone(t.taskId, true);
     celebrate(t.title);

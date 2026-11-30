@@ -259,7 +259,7 @@ export async function startTaskTimer(task: PlanTask, plannedMin?: number): Promi
 }
 
 /** 把这段计时写进时间记录，返回记录的分钟数 */
-export async function recordGapTimer(t: GapTimer, end = new Date()): Promise<number> {
+export async function recordGapTimer(t: GapTimer, end = new Date(), opts: { done?: boolean } = {}): Promise<number> {
   const minutes = Math.max(1, Math.round((end.getTime() - new Date(t.startAt).getTime()) / 60000));
   const logs = await loadJSON<TimeLog[]>(KEYS.timeLogs, []);
   const log: TimeLog = {
@@ -278,7 +278,7 @@ export async function recordGapTimer(t: GapTimer, end = new Date()): Promise<num
   await saveGapTimer(null);
   // 告诉全应用「一段做完了」：弹出「累不累 / 专注吗」的快速打分
   if (typeof window !== 'undefined' && window.dispatchEvent && minutes >= 10)
-    window.dispatchEvent(new CustomEvent(BLOCK_ENDED_EVENT, { detail: { taskId: t.taskId, title: t.title, minutes } }));
+    window.dispatchEvent(new CustomEvent(BLOCK_ENDED_EVENT, { detail: { taskId: t.taskId, title: t.title, minutes, done: !!opts.done, source: 'timer' } }));
   return minutes;
 }
 
