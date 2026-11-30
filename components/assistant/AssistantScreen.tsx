@@ -332,6 +332,15 @@ function isHollow(r: { reply: string; actions: unknown[] }): boolean {
 }
 
 /** AI 回的 JSON 字段名不一定规范：reply / message / response…、actions / operations…，甚至直接是一个数组或单个操作 */
+/** AI 追问时给的可点选项（「问一个关键问题」） */
+function askOptionsOf(r: unknown): string[] {
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return [];
+  const o = r as Record<string, unknown>;
+  const a = o.ask ?? o.question;
+  const opts = a && typeof a === 'object' ? (a as Record<string, unknown>).options : o.options;
+  return Array.isArray(opts) ? opts.map(x => String(x ?? '').trim()).filter(x => x && x.length <= 40).slice(0, 4) : [];
+}
+
 function normalizeAiResult(r: unknown): { reply: string; actions: AssistantAction[] } {
   const isAction = (x: unknown) => !!x && typeof x === 'object' && typeof (x as { type?: unknown }).type === 'string';
   if (Array.isArray(r)) return { reply: '', actions: r.filter(isAction) as AssistantAction[] };
@@ -588,6 +597,12 @@ export default function AssistantScreen() {
   };
 
   const send = async (raw?: string) => {
+    // 记住 AI 最后一次给的原始 JSON（里面可能有追问的选项 ask.options）
+    let lastParsed: unknown = null;
+    const norm = (r: unknown) => {
+      lastParsed = r;
+      return normalizeAiResult(r);
+    };
     // 只发有效的图片（防止空的 data URL 让 AI 报 Unsupported image_url format）
     const pics = raw === undefined ? images.filter(im => /^data:image\/[\w.+-]+;base64,/.test(im.dataUrl)) : [];
     if (raw === undefined && images.length > pics.length) setError(`有 ${images.length - pics.length} 张图片没读出来，已经跳过；可以重新截图再发。`);
@@ -670,12 +685,12 @@ export default function AssistantScreen() {
           : { role: 'user', content: text + quoteNote + pendingNote + rulesNote },
       ];
       const aiOpts = pics.length ? visionOpts(cfg.visionModel) : undefined;
-      let result = normalizeAiResult(await callChatJSON<unknown>(msgs, aiOpts));
+      let result = norm(await callChatJSON<unknown>(msgs, aiOpts));
       // 回了个空的、或者只回「好的 / 收到」却什么都没做（多半是没听懂）：让它认真理解后再答一次
       const userJustAcks = ACK_RE.test(text.trim());
       for (let attempt = 0; attempt < 2 && !userJustAcks && isHollow(result); attempt++) {
         const empty = !result.reply.trim();
-        result = normalizeAiResult(
+        result = norm(
           await callChatJSON<unknown>(
             [
               ...msgs,
@@ -696,7 +711,7 @@ export default function AssistantScreen() {
       }
       // 回答和以前的某次几乎一模一样（照抄了旧方案，新的限制没管）：去掉对话历史，要求它重新排
       if (result.reply.trim() && sameAsBefore(result.reply, h1)) {
-        result = normalizeAiResult(
+        result = norm(
           await callChatJSON<unknown>(
             [
               msgs[0],
@@ -744,7 +759,7 @@ export default function AssistantScreen() {
           bad.push(...stepOrderViolations(acts0, allTasks(after.goals).map(r => r.task)).filter(v => !old.has(v)));
         } catch {}
         if (bad.length) {
-          const fixed = normalizeAiResult(
+          const fixed = norm(
             await callChatJSON<unknown>(
               [
                 ...msgs,
@@ -886,12 +901,15 @@ export default function AssistantScreen() {
       // AI 自己写了这句就不再重复加
       reply = reply.replace(/^[ \t]*👉?[ \t]*点下面的「应用」后才会生效。?[ \t]*$/gm, '').trimEnd();
       if (actions.length) reply += '\n👉 点下面的「应用」后才会生效。';
+      // AI 问了一个关键问题：把它给的选项做成可以直接点的按钮
+      const askOpts = askOptionsOf(lastParsed);
       saveHistory([
         ...h1,
         {
           role: 'assistant',
           content: reply,
           at: new Date().toISOString(),
+          ...(askOpts.length ? { options: askOpts } : {}),
           ...(actions.length ? { proposal: 'pending' as const } : {}),
           ...(usedFallback ? { raw: lastJSONRaw.slice(0, 4000) } : {}),
         },
@@ -1249,6 +1267,7 @@ export default function AssistantScreen() {
         loading={loading}
         undoableId={undoableId}
         onUndo={undoApply}
+        onOption={t => send(t)}
         onQuote={m => {
           setQuote(m);
           setTimeout(() => window.dispatchEvent(new Event(FOCUS_ASSISTANT_EVENT)), 30);

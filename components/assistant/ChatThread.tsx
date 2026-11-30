@@ -20,6 +20,8 @@ export type ChatMsg = {
   quote?: { at: string; text: string };
   /** 「已应用」那条：能撤销时记着对应的快照 id */
   undoId?: string;
+  /** AI 追问时给的选项：点一下就当成回答发出去 */
+  options?: string[];
 };
 
 const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -76,12 +78,14 @@ export default function ChatThread({
   onDelete,
   undoableId,
   onUndo,
+  onOption,
 }: {
   history: ChatMsg[];
   loading: boolean;
   /** 现在还能撤销的那次应用（只有最近一次能撤销） */
   undoableId?: string | null;
   onUndo?: (m: ChatMsg) => void;
+  onOption?: (text: string) => void;
   onQuote: (m: ChatMsg) => void;
   onDiary: (m: ChatMsg) => Promise<string>;
   onClear: () => void;
@@ -187,6 +191,15 @@ export default function ChatThread({
               ) : (
                 <RichText text={m.content} style={styles.bubbleAiText} />
               )}
+              {m.options?.length && onOption && m === history[history.length - 1] && !loading ? (
+                <View style={styles.optRow}>
+                  {m.options.map(o => (
+                    <TouchableOpacity key={o} style={styles.opt} onPress={() => onOption(o)}>
+                      <Text style={styles.optText}>{o}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              ) : null}
               {m.undoId && m.undoId === undoableId && onUndo ? (
                 <TouchableOpacity onPress={() => onUndo(m)} style={styles.undoBtn} accessibilityLabel="撤销这次应用">
                   <Text style={styles.undoText}>撤销这次应用（日历和任务恢复到应用前）</Text>
@@ -300,6 +313,9 @@ export default function ChatThread({
 }
 
 const styles = StyleSheet.create({
+  optRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
+  opt: { borderWidth: 1, borderColor: '#B39DDB', backgroundColor: '#F3EEFB', borderRadius: 14, paddingVertical: 5, paddingHorizontal: 12 },
+  optText: { fontSize: 13, color: '#5E35B1', fontWeight: '600' },
   undoBtn: { alignSelf: 'flex-start', marginTop: 4 },
   undoText: { color: '#E53935', fontSize: 12 },
   wrap: { marginTop: 10 },
