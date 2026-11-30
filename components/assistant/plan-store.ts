@@ -5,6 +5,7 @@
  * 3. 按共用的作息设置，从「现在」开始重新排程
  */
 import { learnedPatterns } from './patterns';
+import { forecastToday } from './energy-model';
 import { setMany } from '@/components/storage-batch';
 
 import {
@@ -212,6 +213,20 @@ export async function afterEnergyLogged(): Promise<string> {
   return '';
 }
 
+/**
+ * 今天费脑任务的上限：按今天的精力打折。
+ * 依据：最近一次精力打卡（5 小时内）或今天的早安卡；都没有就用设置里的上限。
+ */
+export function highCapToday(state: Pick<PlanState, 'energyLogs' | 'settings'>, now = new Date()): number | undefined {
+  const base = state.settings?.maxHighMinPerDay ?? 180;
+  if (!base) return undefined;
+  const today = toDateStr(now);
+  const e = energyNow(state.energyLogs, now) ?? state.energyLogs.find(l => l.date === today && l.source === 'morning');
+  if (!e) return undefined;
+  const f = e.score >= ENERGY_HIGH ? 1.2 : e.score >= 5.5 ? 1 : e.score > ENERGY_LOW ? 0.6 : 0.3;
+  return Math.round(base * f);
+}
+
 /** 正在计时的任务（排程时把它钉在开始计时的那一刻，不当成「错过了」往后顺延） */
 export type RunningInfo = { taskId: string; startAt: string };
 
@@ -264,6 +279,7 @@ export function replan(state: PlanState, now = new Date(), running?: RunningInfo
     notBeforeMin: nowMinuteRounded(now),
     speedFactor: sf,
     todayEnergy: energyNow(state.energyLogs, now)?.score,
+    highCapToday: highCapToday(state, now),
     dayOrder: state.dayOrder,
     firstIds: pending.filter(t => t.carriedAt).map(t => t.id),
   });
@@ -1101,6 +1117,14 @@ export function buildContext(
       lines.push(
         `此刻精力：${en.score} 分（${minutesToHM(new Date(en.createdAt).getHours() * 60 + new Date(en.createdAt).getMinutes())} 刚打卡）${en.score <= ENERGY_LOW ? '——偏低，今天别排费脑的，安排和建议都要轻一点' : en.score >= ENERGY_HIGH ? '——状态很好，可以先做难的' : ''}`
       );
+    // 精力模型：按今天的打卡、做过的事和接下来的排程推算
+    try {
+      const fc = forecastToday(state, schedule, now);
+      const cap = highCapToday(state, now);
+      lines.push(
+        `精力推算：现在约 ${fc.now} 分，按目前的排程到收工（${minutesToHM(fc.endMin)}）约剩 ${fc.end} 分（起点：${fc.basis}）；今天费脑的任务共 ${fc.highMin} 分钟${cap !== undefined ? `，今天按精力的上限是 ${cap} 分钟` : state.settings.maxHighMinPerDay ? `，每天上限 ${state.settings.maxHighMinPerDay} 分钟` : ''}${fc.end < 3 ? '——收工时会很累，今天的量偏多，建议减一点或把费脑的挪开' : ''}`
+      );
+    } catch {}
     // 今天的早安卡和做完各段后的感受（精力管理：安排和建议要参考这些）
     const todayLogs = state.energyLogs.filter(l => l.date === today);
     const mo = todayLogs.find(l => l.source === 'morning');

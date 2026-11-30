@@ -109,6 +109,10 @@ function ScheduleSettingsPanel() {
           <TextInput style={[styles.input, styles.short]} value={String(s.maxFocusMin)} onChangeText={v => setS({ ...s, maxFocusMin: num(v) })} keyboardType="number-pad" />
           <Text style={styles.unit}>分钟</Text>
         </Field>
+        <Field label="每天费脑的最多" hint="高耗能任务一天最多排这么多，0 = 不限；精力低的日子自动再少一些（早安卡 / 精力打卡决定）">
+          <TextInput style={[styles.input, styles.short]} value={String(s.maxHighMinPerDay ?? 180)} onChangeText={v => setS({ ...s, maxHighMinPerDay: num(v) })} keyboardType="number-pad" />
+          <Text style={styles.unit}>分钟</Text>
+        </Field>
         <Field label="一次至少" hint="比这短的空档，自动排程不放任务（「我现在有空」仍可用）">
           <TextInput style={[styles.input, styles.short]} value={String(s.minFocusMin)} onChangeText={v => setS({ ...s, minFocusMin: num(v) })} keyboardType="number-pad" />
           <Text style={styles.unit}>分钟</Text>

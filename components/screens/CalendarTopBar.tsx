@@ -1,6 +1,7 @@
 /**
  * 日历顶部的一条：正在 / 下一项；有计时时显示计时和结束按钮。
  */
+import EnergyBadge from '@/components/assistant/EnergyBadge';
 import React, { useCallback, useEffect, useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
@@ -98,7 +99,9 @@ export default function CalendarTopBar({ right }: { right?: React.ReactNode } = 
         <TouchableOpacity style={styles.btn} disabled={busy} onPress={finish}>
           <Text style={styles.btnText}>■ 这段做完了</Text>
         </TouchableOpacity>
-        {right}
+        <EnergyBadge />
+        <EnergyBadge />
+      {right}
       </View>
     );
   }

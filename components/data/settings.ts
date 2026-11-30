@@ -16,6 +16,8 @@ export type ScheduleSettings = {
   breakMin: number;
   /** 往后排几天 */
   days: number;
+  /** 每天费脑（高耗能）的任务最多排多少分钟，0 = 不限；精力低的日子会自动再少一些 */
+  maxHighMinPerDay: number;
   /** 手动设的速率系数（实际 ≈ 预估 × 它）；不设 = 按时间记录自动算 */
   speedOverride?: number;
 };
@@ -29,6 +31,7 @@ export const DEFAULT_SETTINGS: ScheduleSettings = {
   minFocusMin: DEFAULT_SCHEDULE_OPTIONS.minFocusMin,
   breakMin: DEFAULT_SCHEDULE_OPTIONS.breakMin,
   days: 14,
+  maxHighMinPerDay: 180,
 };
 
 export async function loadScheduleSettings(): Promise<ScheduleSettings> {
@@ -51,5 +54,6 @@ export function toScheduleOptions(s: ScheduleSettings): Omit<ScheduleOptions, 's
     minFocusMin: Math.min(s.minFocusMin, s.maxFocusMin),
     breakMin: s.breakMin,
     days: s.days,
+    maxHighMinPerDay: s.maxHighMinPerDay ?? 180,
   };
 }
