@@ -273,14 +273,15 @@ export function openTarget(target?: OpenTarget) {
   (window as any).myplanDesktop?.show?.();
   window.focus();
   // 今天页可能还没打开：先记下来，复盘卡挂载时取走（不受时间、方案的限制强制显示并滚到它）
-  if (target === 'review') (window as any).__myplanWantReview = true;
+  if (target === 'review') (window as any).__myplanWantReview = todayStr();
   if (target) window.dispatchEvent(new CustomEvent(OPEN_TARGET_EVENT, { detail: { target } }));
 }
 
 /** 复盘卡调用：是不是刚从「复盘今天」入口跳过来的（取一次就清掉） */
 export function takeWantReview(): boolean {
   if (typeof window === 'undefined') return false;
-  const w = !!(window as any).__myplanWantReview;
+  // 只认今天点的（昨晚点了没处理，过了半夜就作废）
+  const w = (window as any).__myplanWantReview === todayStr();
   (window as any).__myplanWantReview = false;
   return w;
 }

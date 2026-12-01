@@ -265,7 +265,21 @@ export function EveningCard({
   const [busy, setBusy] = useState(false);
   // 从日历的「🌙 1 分钟复盘今天」跳过来：不管几点都显示，并滚到这张卡
   const [forced, setForced] = useState(false);
+  // 这张卡读的是哪一天（窗口开着过了半夜：换成新的一天，昨晚点开的「强制显示」作废）
+  const [day, setDay] = useState(todayStr());
   const cardRef = useRef<View>(null);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      const t = todayStr();
+      if (t !== day) {
+        setForced(false);
+        setDrafts({});
+        setDay(t);
+      }
+    }, 60_000);
+    return () => clearInterval(id);
+  }, [day]);
 
   useEffect(() => {
     if (takeWantReview()) setForced(true);
@@ -291,11 +305,11 @@ export function EveningCard({
   }, [forced, review, settings]);
 
   useEffect(() => {
-    const today = todayStr();
+    const today = day;
     loadReviews().then(all => setReview(all.find(r => r.date === today) ?? null));
     loadDailyPlans().then(all => setPlan(all.find(p => p.date === today) ?? null));
     loadReminderSettings().then(setSettings);
-  }, []);
+  }, [day]);
 
   const items = useMemo(() => reviewCandidates(state, schedule, plan), [state, schedule, plan]);
   if (review === undefined || !settings) return null;
@@ -315,6 +329,8 @@ export function EveningCard({
   }
   const cur = minuteNow();
   if (!forced && cur < settings.eveningReviewAt) return null;
+  // 早上（中午 12 点前）不弹今天的复盘：今天还没开始呢
+  if (cur < 12 * 60 && settings.eveningReviewAt >= 12 * 60) return null;
 
   const set = (id: string, d: Draft) => setDrafts(prev => ({ ...prev, [id]: { ...prev[id], ...d } }));
   const pending = items.filter(i => !i.task.done);
