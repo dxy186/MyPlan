@@ -21,6 +21,7 @@ import {
   commitState,
   loadPlanState,
   recordProgressLogs,
+  spentByTask,
 } from './plan-store';
 
 type Follow = {
@@ -130,6 +131,14 @@ export default function EnergyCheckHost() {
   modeRef.current = mode;
   const [f, setF] = useState<Follow | null>(null);
   const [msg, setMsg] = useState('');
+  // 弹窗关掉后在底部显示几秒的结果（「已记下」「✅ 已完成」）
+  const [toast, setToast] = useState('');
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = (t: string) => {
+    setToast(t);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(''), t.length > 40 ? 6000 : 3500);
+  };
   const [busy, setBusy] = useState(false);
   // 早安卡
   const [hours, setHours] = useState('');
@@ -180,7 +189,14 @@ export default function EnergyCheckHost() {
     };
   }, []);
 
-  if (!mode) return null;
+  const toastView = toast ? (
+    <View pointerEvents="none" style={styles.toastWrap}>
+      <View style={styles.toast}>
+        <Text style={styles.toastText}>{toast}</Text>
+      </View>
+    </View>
+  ) : null;
+  if (!mode) return toastView;
 
   const close = (delay = 0) => (delay ? setTimeout(() => setMode(null), delay) : setMode(null));
 
@@ -190,44 +206,53 @@ export default function EnergyCheckHost() {
   };
 
   const saveMorningCard = async () => {
-    setBusy(true);
+    const input = {
+      kss: kss as number,
+      sleepHours: num(hours),
+      sleepScore: num(sleepScore) !== undefined ? Math.min(100, num(sleepScore) as number) : undefined,
+      restingHr: num(hr),
+    };
+    // 点了马上关，后台记，记好了在底部提示
+    setMode(null);
     try {
-      const score = await saveMorning({
-        kss: kss as number,
-        sleepHours: num(hours),
-        sleepScore: num(sleepScore) !== undefined ? Math.min(100, num(sleepScore) as number) : undefined,
-        restingHr: num(hr),
-      });
+      const score = await saveMorning(input);
       const n = await afterEnergyLogged();
-      setMsg(`已记下（今天起点精力约 ${score} 分）。${n}`);
-      close(n ? 4500 : 1500);
+      showToast(`☀️ 已记下，今天起点精力约 ${score} 分。${n}`);
     } catch (e: any) {
-      setMsg(`出错了：${e?.message || e}`);
-    } finally {
-      setBusy(false);
+      showToast(`出错了：${e?.message || e}`);
     }
   };
 
   const saveFollow = async () => {
     if (!f) return;
-    setBusy(true);
+    // 点了马上关；下面用的都是这一刻的选择
+    const sel = { progress, ratio, note, spent, fatigue, focus };
+    setMode(null);
+    const { progress: pg, ratio: rt, note: nt, spent: sp, fatigue: fa, focus: fo } = sel;
     try {
       const out: string[] = [];
       // 1) 进展
       const fromSchedule = f.source === 'schedule';
       const actions: AssistantAction[] = [];
-      if (progress === 'done' && !f.done) {
+      if (pg === 'done' && !f.done) {
         if (fromSchedule) actions.push({ type: 'log_progress', taskId: f.taskId, note: '按计划做完', minutes: f.minutes });
         actions.push({ type: 'complete_task', taskId: f.taskId });
-      } else if (progress === 'block') {
-        actions.push({ type: 'log_progress', taskId: f.taskId, note: note.trim() || '这段按计划做完了', ...(fromSchedule ? { minutes: f.minutes } : {}) });
-      } else if (progress === 'part') {
+      } else if (pg === 'block') {
+        actions.push({ type: 'log_progress', taskId: f.taskId, note: nt.trim() || '这段按计划做完了', ...(fromSchedule ? { minutes: f.minutes } : {}) });
+        // 这段做完后，这个任务剩下的不到 10 分钟（或一成）：就算整个做完了
+        const st0 = await loadPlanState();
+        const t0 = allTasks(st0.goals).find(r => r.task.id === f.taskId)?.task;
+        if (t0 && !t0.done) {
+          const spentAfter = (spentByTask(st0.timeLogs).get(t0.id) ?? 0) + (fromSchedule ? f.minutes : 0);
+          if (t0.estimateMin - spentAfter <= Math.max(10, t0.estimateMin * 0.1)) actions.push({ type: 'complete_task', taskId: f.taskId });
+        }
+      } else if (pg === 'part') {
         actions.push({
           type: 'log_progress',
           taskId: f.taskId,
-          note: note.trim() || `只做了一部分（约 ${Math.round((ratio ?? 0.5) * 100)}%）`,
-          ...(ratio ? { doneRatio: ratio } : {}),
-          ...(fromSchedule ? { minutes: spent ?? Math.round(f.minutes / 2) } : {}),
+          note: nt.trim() || `只做了一部分（约 ${Math.round((rt ?? 0.5) * 100)}%）`,
+          ...(rt ? { doneRatio: rt } : {}),
+          ...(fromSchedule ? { minutes: sp ?? Math.round(f.minutes / 2) } : {}),
         });
       }
       if (actions.length) {
@@ -236,25 +261,23 @@ export default function EnergyCheckHost() {
         await commitState(next);
         await recordProgressLogs(actions);
         out.push(...changes.filter(c => c.ok).map(c => c.summary));
-        if (progress === 'done') celebrate(f.title);
-      } else if (progress === 'none') {
+        const completed = actions.some(a => a.type === 'complete_task');
+        if (completed) celebrate(f.title);
+      } else if (pg === 'none') {
         out.push('好，这段没做，已经往后排了。');
         await commitState(await loadPlanState());
       }
       // 2) 精力
-      if (fatigue) {
+      if (fa) {
         const st = await loadPlanState();
         const cost = allTasks(st.goals).find(r => r.task.id === f.taskId)?.task.energyCost;
-        const score = await saveBlockCheck({ taskId: f.taskId, title: f.title, minutes: f.minutes, fatigue, focus, cost });
+        const score = await saveBlockCheck({ taskId: f.taskId, title: f.title, minutes: f.minutes, fatigue: fa, focus: fo, cost });
         const n = await afterEnergyLogged();
         out.push(`此刻精力约 ${score} 分。${n}`);
       }
-      setMsg(out.join('\n') || '好的。');
-      close(3500);
+      showToast(out.join('\n') || '已记下。');
     } catch (e: any) {
-      setMsg(`出错了：${e?.message || e}`);
-    } finally {
-      setBusy(false);
+      showToast(`出错了：${e?.message || e}`);
     }
   };
 
@@ -271,6 +294,8 @@ export default function EnergyCheckHost() {
   ];
 
   return (
+    <>
+    {toastView}
     <Modal transparent visible animationType="fade" onRequestClose={() => setMode(null)}>
       <View style={styles.mask}>
         <View style={styles.card}>
@@ -375,6 +400,7 @@ export default function EnergyCheckHost() {
         </View>
       </View>
     </Modal>
+    </>
   );
 }
 
@@ -402,4 +428,7 @@ const styles = StyleSheet.create({
   disabled: { opacity: 0.4 },
   skip: { padding: 6 },
   skipText: { color: '#90A4AE', fontSize: 13 },
+  toastWrap: { position: 'absolute', left: 0, right: 0, bottom: 28, alignItems: 'center', zIndex: 9999 },
+  toast: { maxWidth: 520, backgroundColor: 'rgba(55, 40, 90, 0.92)', borderRadius: 12, paddingVertical: 10, paddingHorizontal: 16 },
+  toastText: { color: '#fff', fontSize: 13, lineHeight: 19 },
 });
