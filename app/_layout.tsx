@@ -59,6 +59,7 @@ function cardOverrideCss(alpha: number): string {
 const NAVS = [
   { name: '日历', key: 'calendar', icon: '📅' },
   { name: '今天', key: 'today', icon: '🏠' },
+  { name: 'AI', key: 'ai', icon: '🤖' },
   { name: '任务', key: 'tasks', icon: '📋' },
   { name: '复盘', key: 'review', icon: '📊' },
   { name: '设置', key: 'settings', icon: '⚙️' },
@@ -215,13 +216,13 @@ export default function RootLayout() {
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setActiveKey('today');
+        setActiveKey('ai');
         setTimeout(() => window.dispatchEvent(new Event(FOCUS_ASSISTANT_EVENT)), 50);
       }
     };
     window.addEventListener('keydown', onKey);
     // 别的页面（日历弹窗）要问 AI：切到「今天」，今天页打开后会取走这句话并发送
-    const onAsk = () => setActiveKey('today');
+    const onAsk = () => setActiveKey('ai');
     window.addEventListener(ASK_AI_EVENT, onAsk);
     // 点开提醒：早上提醒 → 日历里今天的弹窗；复盘 / 周小结 → 今天页
     const onOpen = (e: Event) => {
@@ -229,7 +230,8 @@ export default function RootLayout() {
       if (target === 'today') {
         setActiveKey('calendar');
         setTimeout(requestOpenToday, 50);
-      } else if (target) setActiveKey('today');
+      } else if (target === 'ai') setActiveKey('ai');
+      else if (target) setActiveKey('today');
     };
     window.addEventListener(OPEN_TARGET_EVENT, onOpen);
     return () => {
@@ -246,7 +248,8 @@ export default function RootLayout() {
       case 'calendar': return <CalendarPage />;
       case 'review': return <ReviewScreen />;
       case 'settings': return <SettingsScreen />;
-      case 'today': return <AssistantScreen />;
+      case 'today': return <AssistantScreen mode="today" />;
+      case 'ai': return <AssistantScreen mode="ai" />;
       default: return <CalendarPage />;
     }
   };
@@ -339,7 +342,7 @@ export default function RootLayout() {
           );
         })}
       </View>
-      <View nativeID="myplan-content" style={[styles.content, { backgroundColor: contentBg }, width < 700 && { padding: 16 }, activeKey === 'calendar' && width >= 700 && { paddingHorizontal: 12, paddingBottom: 8 }]}>
+      <View nativeID="myplan-content" style={[styles.content, { backgroundColor: contentBg }, width < 700 && { padding: 16 }, activeKey === 'calendar' && width >= 700 && { paddingHorizontal: 12, paddingBottom: 8 }, activeKey === 'ai' && { paddingBottom: 12, paddingTop: 16 }]}>
         <ErrorBoundary key={activeKey} name={activeKey}>
           {renderPage()}
         </ErrorBoundary>

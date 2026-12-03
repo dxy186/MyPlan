@@ -244,7 +244,7 @@ export const DEFAULT_REMINDER: ReminderSettings = { enabled: false, leadMin: 0, 
 
 /** 提醒被点开时要去哪：today = 打开日历里今天的弹窗；review = 今天页复盘；weekly = 每周小结 */
 export const OPEN_TARGET_EVENT = 'myplan:open-target';
-export type OpenTarget = 'today' | 'review' | 'weekly';
+export type OpenTarget = 'today' | 'review' | 'weekly' | 'ai';
 
 export async function loadReminderSettings(): Promise<ReminderSettings> {
   const saved = await loadJSON<Partial<ReminderSettings>>(REMINDER_KEY, {});

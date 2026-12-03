@@ -15,3 +15,15 @@ export function takePendingAsk(): string | null {
   pending = null;
   return t;
 }
+
+/** 打开 AI 页，把一句话填进输入框（不发送）；空字符串 = 只是打开 */
+let prefill: string | null = null;
+export function openAi(text = '') {
+  prefill = text;
+  if (typeof window !== 'undefined' && window.dispatchEvent) window.dispatchEvent(new Event(ASK_AI_EVENT));
+}
+export function takePendingPrefill(): string | null {
+  const t = prefill;
+  prefill = null;
+  return t;
+}

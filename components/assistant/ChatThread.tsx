@@ -81,6 +81,7 @@ export default function ChatThread({
   undoableId,
   onUndo,
   onOption,
+  fill,
 }: {
   history: ChatMsg[];
   loading: boolean;
@@ -88,6 +89,8 @@ export default function ChatThread({
   undoableId?: string | null;
   onUndo?: (m: ChatMsg) => void;
   onOption?: (text: string) => void;
+  /** AI 页：对话占满剩下的高度 */
+  fill?: boolean;
   onQuote: (m: ChatMsg) => void;
   onDiary: (m: ChatMsg) => Promise<string>;
   onClear: () => void;
@@ -145,7 +148,7 @@ export default function ChatThread({
 
   let prevDay = '';
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, fill && styles.wrapFill]}>
       <View style={styles.toolbar}>
         <TextInput
           style={styles.search}
@@ -169,7 +172,7 @@ export default function ChatThread({
         </TouchableOpacity>
       </View>
 
-      <ScrollView ref={scrollRef} style={styles.scroll} contentContainerStyle={{ paddingBottom: 6 }}>
+      <ScrollView ref={scrollRef} style={[styles.scroll, fill && styles.scrollFill]} contentContainerStyle={{ paddingBottom: 6 }}>
         {!query && olderDays > 0 && (
           <TouchableOpacity style={styles.more} onPress={() => setMoreDays(n => n + 1)}>
             <Text style={styles.moreText}>↑ 看更早的（还有 {olderDays} 天）</Text>
@@ -315,6 +318,7 @@ export default function ChatThread({
 }
 
 const styles = StyleSheet.create({
+  wrapFill: { flex: 1, minHeight: 0 },
   optRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 },
   opt: { borderWidth: 1, borderColor: '#B39DDB', backgroundColor: '#F3EEFB', borderRadius: 14, paddingVertical: 5, paddingHorizontal: 12 },
   optText: { fontSize: 13, color: '#5E35B1', fontWeight: '600' },
@@ -327,6 +331,7 @@ const styles = StyleSheet.create({
   clear: { fontSize: 12, color: '#E57373' },
   // 固定高度、单独滚动：聊得再多也不会把下面的东西挤走
   scroll: { maxHeight: '58vh' as unknown as number, borderRadius: 12 },
+  scrollFill: { maxHeight: undefined, flex: 1, minHeight: 0 },
   more: { alignSelf: 'center', paddingVertical: 6, paddingHorizontal: 12, marginBottom: 4 },
   moreText: { fontSize: 13, color: '#1976D2', fontWeight: '600' },
   sepRow: { flexDirection: 'row', alignItems: 'center', marginVertical: 10, gap: 8 },
