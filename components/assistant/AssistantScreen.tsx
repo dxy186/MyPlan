@@ -66,6 +66,7 @@ import {
 import { confirmAsync } from '@/components/ui/confirm';
 import { recordProgressLogs, todayFreeSlots } from './plan-store';
 import { HISTORY_APPENDED_EVENT } from './briefing';
+import { DOC_PROMPT, DocAttach, MAX_DOCS, docBlock, docLabel, isDocFile, pickDocFiles, readDoc } from './doc-attach';
 import { allowedRestDays, moveOffRestDays, planViolations, stepOrderViolations, unsplitUnlessAsked } from './plan-rules';
 import ProposalEdit from './ProposalEdit';
 
@@ -82,16 +83,23 @@ function markPending(h: Msg[], to: 'applied' | 'dismissed'): Msg[] {
 
 /** 发给 AI 的历史：没确认的方案要注明「没有生效」，免得 AI 以为已经加过了 */
 function historyForAi(h: Msg[]) {
+  // 带文档的消息：只把最近那份文档的文字带上（接着问同一份文档时用），更早的只留个名字
+  const lastDocAt = [...h].reverse().find(m => m.docs?.length)?.at;
   // App 自己写的「没给出内容 / 没听懂」提示不发回给 AI，免得它照着学
-  return h.filter(m => !(m.role === 'assistant' && (m.raw !== undefined || /^AI 这次没给出内容|^我没太理解/.test(m.content)))).map(m => ({
-    role: m.role,
-    content:
+  return h.filter(m => !(m.role === 'assistant' && (m.raw !== undefined || /^AI 这次没给出内容|^我没太理解/.test(m.content)))).map(m => {
+    const base =
       m.role === 'assistant' && m.proposal && m.proposal !== 'applied'
         ? `${m.content}\n（系统注：这个方案用户没有确认，没有生效，当前数据里没有这些改动。）`
         : m.quote
           ? `${m.content}\n（引用了之前的这段：${m.quote.text}）`
-          : m.content,
-  }));
+          : m.content;
+    const docs = m.docs?.length
+      ? m.at === lastDocAt
+        ? m.docs.map(d => `\n\n【当时上传的文档：${d.label}】\n${d.text.slice(0, 12000)}\n【文档结束】`).join('')
+        : `\n（当时上传了文档：${m.docs.map(d => d.label).join('、')}）`
+      : '';
+    return { role: m.role, content: base + docs };
+  });
 }
 type Proposal = { reply: string; actions: AssistantAction[]; changes: AppliedChange[]; enabled: boolean[] };
 
@@ -415,6 +423,27 @@ export default function AssistantScreen() {
   const inputRef = useRef<TextInput>(null);
   // 附带的图片（任务要求截图）
   const [images, setImages] = useState<AttachedImage[]>([]);
+  // 上传的文档（已经读出文字）
+  const [docs, setDocs] = useState<DocAttach[]>([]);
+  const [docBusy, setDocBusy] = useState('');
+  const addDocs = useCallback(async (files: File[]) => {
+    const list = files.filter(isDocFile).slice(0, MAX_DOCS);
+    if (!list.length) {
+      if (files.length) setError('支持 PDF、Word（.docx）、PPT（.pptx）、Excel（.xlsx）和文本文件。');
+      return;
+    }
+    setError('');
+    for (const f of list) {
+      setDocBusy(`正在读「${f.name}」…`);
+      try {
+        const d = await readDoc(f);
+        setDocs(prev => [...prev.filter(x => x.name !== d.name), d].slice(-MAX_DOCS));
+      } catch (e: any) {
+        setError(e?.message || String(e));
+      }
+    }
+    setDocBusy('');
+  }, []);
   const [dragOver, setDragOver] = useState(false);
   const addFiles = useCallback(async (files: File[]) => {
     if (!files.length) return;
@@ -460,11 +489,12 @@ export default function AssistantScreen() {
     };
     const onDrop = (e: DragEvent) => {
       const files = imagesFromTransfer(e.dataTransfer);
+      // 拖进来的文档（PDF / Word / PPT …）
+      const docFiles = Array.from(e.dataTransfer?.files ?? []).filter(isDocFile);
       setDragOver(false);
-      if (files.length) {
-        e.preventDefault();
-        addFiles(files);
-      }
+      if (files.length || docFiles.length) e.preventDefault();
+      if (files.length) addFiles(files);
+      if (docFiles.length) addDocs(docFiles);
     };
     window.addEventListener('paste', onPaste);
     window.addEventListener('dragover', onDragOver);
@@ -476,7 +506,7 @@ export default function AssistantScreen() {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [addFiles]);
+  }, [addFiles, addDocs]);
 
   const [missed, setMissed] = useState<MissedBlock[]>([]);
 
@@ -611,15 +641,19 @@ export default function AssistantScreen() {
     // 只发有效的图片（防止空的 data URL 让 AI 报 Unsupported image_url format）
     const pics = raw === undefined ? images.filter(im => /^data:image\/[\w.+-]+;base64,/.test(im.dataUrl)) : [];
     if (raw === undefined && images.length > pics.length) setError(`有 ${images.length - pics.length} 张图片没读出来，已经跳过；可以重新截图再发。`);
-    const text = (raw ?? input).trim() || (pics.length ? '这是任务要求的截图，帮我拆成子任务并排进日程。' : '');
+    const ds = raw === undefined ? docs : [];
+    const text =
+      (raw ?? input).trim() ||
+      (pics.length ? '这是任务要求的截图，帮我拆成子任务并排进日程。' : ds.length ? '根据这份文档帮我分析一下要做什么，拆成任务排进日程。' : '');
     if (!text || loading || !state) return;
     setError('');
     setInput('');
     const q = raw === undefined ? quote : null;
     const userMsg: Msg = {
       role: 'user',
-      content: pics.length ? `🖼️ [${pics.length} 张图片] ${text}` : text,
+      content: `${ds.length ? `📄 [${ds.map(d => d.name).join('、')}] ` : ''}${pics.length ? `🖼️ [${pics.length} 张图片] ` : ''}${text}`,
       at: new Date().toISOString(),
+      ...(ds.length ? { docs: ds.map(d => ({ name: d.name, label: docLabel(d), text: d.text.slice(0, 16000) })) } : {}),
       ...(q ? { quote: { at: q.at, text: q.content.replace(/\s+/g, ' ').slice(0, 120) } } : {}),
     };
     if (q) setQuote(null);
@@ -628,8 +662,11 @@ export default function AssistantScreen() {
       ? `\n\n（我引用了${q.role === 'assistant' ? '你' : '我'}在 ${q.at.slice(0, 10)} 说的这段，请以它为依据来做我这次说的事，比如把细化后的任务放进这个安排里对应的时间段：\n【引用开始】\n${q.content.slice(0, 4000)}\n【引用结束】）`
       : '';
     // # 开头 = DDL：有日期就直接记上，不用等 AI（日历「问 AI」带过来的「关于 某天 这天：#…」用那天）
-    if (!pics.length && !q && (await addDdlLocally(text, userMsg))) return;
+    if (!pics.length && !ds.length && !q && (await addDdlLocally(text, userMsg))) return;
     if (pics.length) setImages([]);
+    if (ds.length) setDocs([]);
+    // 文档的文字和读文档的要求，跟这句话一起发给 AI
+    const docNote = ds.length ? docBlock(ds) + DOC_PROMPT : '';
     // 发新消息时，上一个还没点「应用」的方案不丢：把它勾选的操作并进这次的新方案里
     const carried = proposal ? proposal.actions.filter((_, i) => proposal.enabled[i] && proposal.changes[i]?.ok) : [];
     const h1 = [...markPending(history, 'dismissed'), userMsg];
@@ -683,11 +720,11 @@ export default function AssistantScreen() {
           ? {
               role: 'user',
               content: [
-                { type: 'text', text: `${text}${quoteNote}\n\n${IMAGE_PROMPT}${pendingNote}${rulesNote}` },
+                { type: 'text', text: `${text}${docNote}${quoteNote}\n\n${IMAGE_PROMPT}${pendingNote}${rulesNote}` },
                 ...pics.map(p => ({ type: 'image_url' as const, image_url: { url: p.dataUrl } })),
               ],
             }
-          : { role: 'user', content: text + quoteNote + pendingNote + rulesNote },
+          : { role: 'user', content: text + docNote + quoteNote + pendingNote + rulesNote },
       ];
       const aiOpts = pics.length ? visionOpts(cfg.visionModel) : undefined;
       let result = norm(await callChatJSON<unknown>(msgs, aiOpts));
@@ -1172,6 +1209,22 @@ export default function AssistantScreen() {
       {/* 输入 */}
       <View style={[styles.inputCard, dragOver && { borderColor: '#1976D2', borderStyle: 'dashed', backgroundColor: '#F3F8FF' }]}>
         {dragOver && <Text style={styles.hint}>松开鼠标，把图片附给 AI</Text>}
+        {(docs.length > 0 || docBusy) && (
+          <View style={styles.docRow}>
+            {docs.map(d => (
+              <View key={d.id} style={styles.docChip}>
+                <Text style={styles.docChipText} numberOfLines={1}>
+                  📄 {docLabel(d)}
+                  {d.truncated ? ' · 太长，只读前面一部分' : ''}
+                </Text>
+                <TouchableOpacity onPress={() => setDocs(prev => prev.filter(x => x.id !== d.id))}>
+                  <Text style={styles.docChipX}>✕</Text>
+                </TouchableOpacity>
+              </View>
+            ))}
+            {docBusy ? <Text style={styles.docBusy}>{docBusy}</Text> : null}
+          </View>
+        )}
         {images.length > 0 && (
           <View style={styles.thumbRow}>
             {images.map(im => (
@@ -1210,7 +1263,13 @@ export default function AssistantScreen() {
           style={styles.input}
           value={input}
           onChangeText={setInput}
-          placeholder={images.length ? '说说要怎么安排（可不填，直接发送就会按截图拆分并排程）' : '比如：这周五前要交实验报告，大概要 4 个小时；也可以 Ctrl+V 粘贴任务要求截图'}
+          placeholder={
+            docs.length
+              ? '说说要怎么用这份文档（比如：周三前学完，每天两段）；不填直接发送就按文档拆任务'
+              : images.length
+                ? '说说要怎么安排（可不填，直接发送就会按截图拆分并排程）'
+                : '比如：这周五前要交实验报告，大概要 4 个小时；也可以粘贴截图，或拖入 PDF / Word / PPT'
+          }
           placeholderTextColor="#9AA4B2"
           multiline
           editable={!loading}
@@ -1230,11 +1289,18 @@ export default function AssistantScreen() {
             >
               <Text style={styles.attachText}>🖼️ 图片</Text>
             </TouchableOpacity>
-            <Text style={styles.hint}>Enter 发送 · Shift+Enter 换行 · 可粘贴 / 拖入截图</Text>
+            <TouchableOpacity
+              style={styles.attachBtn}
+              disabled={loading || !!docBusy || docs.length >= MAX_DOCS}
+              onPress={async () => addDocs(await pickDocFiles())}
+            >
+              <Text style={styles.attachText}>📄 文档</Text>
+            </TouchableOpacity>
+            <Text style={styles.hint}>Enter 发送 · Shift+Enter 换行 · 可粘贴截图、拖入图片或文档</Text>
           </View>
           <TouchableOpacity
-            style={[styles.sendBtn, ((!input.trim() && !images.length) || loading) && styles.btnDisabled]}
-            disabled={(!input.trim() && !images.length) || loading}
+            style={[styles.sendBtn, ((!input.trim() && !images.length && !docs.length) || loading || !!docBusy) && styles.btnDisabled]}
+            disabled={(!input.trim() && !images.length && !docs.length) || loading || !!docBusy}
             onPress={() => send()}
           >
             {loading ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.sendText}>发送</Text>}
@@ -1391,6 +1457,11 @@ export default function AssistantScreen() {
 }
 
 const styles = StyleSheet.create({
+  docRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6, alignItems: 'center' },
+  docChip: { flexDirection: 'row', alignItems: 'center', maxWidth: 420, backgroundColor: '#EEF3FB', borderRadius: 10, paddingVertical: 4, paddingHorizontal: 8, gap: 6 },
+  docChipText: { fontSize: 12, color: '#37474F', flexShrink: 1 },
+  docChipX: { fontSize: 12, color: '#90A4AE' },
+  docBusy: { fontSize: 12, color: '#7E57C2' },
   quoteBar: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, backgroundColor: '#F1F6FD', borderLeftWidth: 3, borderLeftColor: '#64B5F6', borderRadius: 6, paddingVertical: 6, paddingHorizontal: 10, marginBottom: 8 },
   quoteBarText: { flex: 1, fontSize: 12, color: '#546E7A', lineHeight: 17 },
   quoteBarX: { fontSize: 13, color: '#90A4AE', paddingHorizontal: 4 },
