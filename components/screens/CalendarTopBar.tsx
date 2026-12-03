@@ -100,8 +100,7 @@ export default function CalendarTopBar({ right }: { right?: React.ReactNode } = 
           <Text style={styles.btnText}>■ 这段做完了</Text>
         </TouchableOpacity>
         <EnergyBadge />
-        <EnergyBadge />
-      {right}
+        {right}
       </View>
     );
   }
@@ -139,6 +138,7 @@ export default function CalendarTopBar({ right }: { right?: React.ReactNode } = 
         )}
         {next ? <Text style={styles.meta}>　｜　下一项：{next.title} · {fmtWhen(next)}</Text> : null}
       </Text>
+      <EnergyBadge />
       {right}
     </View>
   );
