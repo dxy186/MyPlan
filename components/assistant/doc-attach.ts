@@ -142,7 +142,7 @@ async function readPptx(file: File): Promise<{ text: string; pages: number }> {
     const notesName = `ppt/notesSlides/notesSlide${names[i].match(/(\d+)\.xml$/)![1]}.xml`;
     const notesXml: string = (await zip.file(notesName)?.async('string')) ?? '';
     const notes = (notesXml.match(/<a:t>([^<]*)<\/a:t>/g) ?? []).map(x => decode(x.replace(/<[^>]+>/g, ''))).join(' ').trim();
-    out.push(`【第 ${i + 1} 张幻灯片】\n${paras.filter(Boolean).join('\n')}${notes && !/^\d+$/.test(notes) ? `\n（备注：${notes}）` : ''}`);
+    out.push(`【第 ${names[i].match(/(\d+)\.xml$/)![1]} 张幻灯片】\n${paras.filter(Boolean).join('\n')}${notes && !/^\d+$/.test(notes) ? `\n（备注：${notes}）` : ''}`);
   }
   return { text: out.join('\n\n'), pages: names.length };
 }
