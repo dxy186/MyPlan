@@ -1125,7 +1125,7 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
           <StreakBadge />
         </View>
         <TouchableOpacity style={styles.goAi} onPress={() => openAiWith('')}>
-          <Text style={styles.goAiText}>🤖 跟 AI 说说今天的安排、上传文档拆任务 →（Ctrl+K）</Text>
+          <Text style={styles.goAiText}>💬 跟 AI 说说今天的安排、上传文档拆任务 →（Ctrl+K）</Text>
         </TouchableOpacity>
       <NowNextCard schedule={schedule} />
       {state && (
@@ -1286,7 +1286,7 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
   return (
     <View style={styles.aiPage}>
       <View style={styles.aiHeader}>
-        <Text style={styles.title}>🤖 AI 助手</Text>
+        <Text style={styles.title}>💬 AI 助手</Text>
         <Text style={styles.aiSub}>说要做什么、做完了什么、想怎么调整；可以粘贴截图，或把 PDF / Word / PPT 拖进来让它拆任务。</Text>
       </View>
       {/* 对话 */}
