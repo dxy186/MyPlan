@@ -1,5 +1,5 @@
 /**
- * 日期输入框：双击就在下面弹出小日历，可以点选；同时也能直接打字（12-03、12/3、2026-12-03），
+ * 日期输入框：单击不做什么；双击才进入编辑——可以打字，同时下面弹出小日历点选；同时也能直接打字（12-03、12/3、2026-12-03），
  * 打出来的日期小日历会跟着跳过去。点日历里的一天、按回车、点别处都会收起。
  * - onChange：输入框内容变了（原样，给外面自己解析）
  * - onPick：从小日历选了一天（YYYY-MM-DD）
@@ -44,6 +44,8 @@ export default function DateField({
   onBlur?: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  // 双击后才能打字（单击不进入编辑）
+  const [editing, setEditing] = useState(!!autoFocus);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const inputRef = useRef<TextInput>(null);
   const iso = toIso(value);
@@ -62,7 +64,17 @@ export default function DateField({
   useEffect(() => {
     const el = inputRef.current as unknown as HTMLElement | null;
     if (!el?.addEventListener) return;
-    const on = () => setOpen(true);
+    const on = () => {
+      setEditing(true);
+      setOpen(true);
+      // 变成可编辑后把光标放进去
+      setTimeout(() => {
+        const node = inputRef.current as unknown as HTMLInputElement | null;
+        node?.focus?.();
+        const n = node?.value?.length ?? 0;
+        node?.setSelectionRange?.(n, n);
+      }, 0);
+    };
     el.addEventListener('dblclick', on);
     return () => el.removeEventListener('dblclick', on);
   }, []);
@@ -128,14 +140,17 @@ export default function DateField({
           setOpen(false);
           onSubmit?.();
         }}
+        selectTextOnFocus={false}
         onBlur={() => {
           setOpen(false);
+          setEditing(false);
           onBlur?.();
         }}
+        editable={editing}
         onKeyPress={(e: { nativeEvent: { key: string } }) => {
           if (e.nativeEvent.key === 'Escape') setOpen(false);
         }}
-        placeholder={placeholder}
+        placeholder={placeholder ? `${placeholder}（双击）` : '双击选日期'}
         placeholderTextColor="#aaa"
         autoFocus={autoFocus}
       />
