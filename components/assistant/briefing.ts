@@ -103,6 +103,6 @@ export async function runBriefIfDue(): Promise<BriefKind | null> {
   h.push({ role: 'assistant', content: `**${head}**\n${body}`, at: new Date().toISOString() });
   await AsyncStorage.setItem(ASSISTANT_HISTORY_KEY, JSON.stringify(h));
   if (typeof window !== 'undefined' && window.dispatchEvent) window.dispatchEvent(new Event(HISTORY_APPENDED_EVENT));
-  notify(head, body.replace(/[*#>]/g, '').slice(0, 120), `brief-${kind}`, 'today');
+  notify(head, body.replace(/[*#>]/g, '').slice(0, 120), `brief-${kind}`, 'ai');
   return kind;
 }

@@ -43,7 +43,7 @@ import { AttachedImage, IMAGE_PROMPT, visionOpts, MAX_IMAGES, fileToImage, image
 import { PriDot } from '@/components/data/priority';
 import WeeklyCard from './WeeklyCard';
 import { EnergyQuick, EveningCard, MissedCard, MorningCard, NowNextCard } from './FollowUp';
-import { takePendingAsk } from './ask-bridge';
+import { ASK_AI_EVENT, askAi, openAi, takePendingAsk, takePendingPrefill } from './ask-bridge';
 import { DATA_CHANGED_EVENT, openBreakdown } from './breakdown';
 import { parseDdlLine } from '@/components/data/quick-parse';
 import ChatThread, { ChatMsg } from './ChatThread';
@@ -383,7 +383,7 @@ function normalizeAiResult(r: unknown): { reply: string; actions: AssistantActio
   return { reply, actions };
 }
 
-export default function AssistantScreen() {
+export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | 'ai' }) {
   const [state, setState] = useState<PlanState | null>(null);
   const [schedule, setSchedule] = useState<ScheduleResult | null>(null);
   const [history, setHistory] = useState<Msg[]>([]);
@@ -458,9 +458,9 @@ export default function AssistantScreen() {
       setError(e?.message || String(e));
     }
   }, []);
-  // 在今天页任何地方 Ctrl+V 粘贴截图，都会附到输入框；也可以把图片拖进来
+  // 在 AI 页任何地方 Ctrl+V 粘贴截图，都会附到输入框；也可以把图片 / 文档拖进来
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.addEventListener) return;
+    if (typeof window === 'undefined' || !window.addEventListener || mode !== 'ai') return;
     const onPaste = (e: ClipboardEvent) => {
       const files = imagesFromTransfer(e.clipboardData);
       if (files.length) {
@@ -986,10 +986,34 @@ export default function AssistantScreen() {
   useEffect(() => {
     if (!state || askedRef.current) return;
     askedRef.current = true;
-    const pendingAsk = takePendingAsk();
-    if (pendingAsk) send(pendingAsk);
+    // 别的页面交过来的话：只在 AI 页取走（发送 / 填进输入框）
+    if (mode === 'ai') {
+      const pendingAsk = takePendingAsk();
+      if (pendingAsk) send(pendingAsk);
+      const pre = takePendingPrefill();
+      if (pre !== null) {
+        setInput(pre);
+        setTimeout(() => inputRef.current?.focus(), 50);
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state]);
+  // 已经在 AI 页时，别的地方又交过来一句话：直接取走
+  useEffect(() => {
+    if (mode !== 'ai') return;
+    const on = () =>
+      setTimeout(() => {
+        const a = takePendingAsk();
+        if (a) send(a);
+        const pre = takePendingPrefill();
+        if (pre !== null) {
+          setInput(pre);
+          inputRef.current?.focus();
+        }
+      }, 80);
+    window.addEventListener(ASK_AI_EVENT, on);
+    return () => window.removeEventListener(ASK_AI_EVENT, on);
+  });
 
   const confirm = async () => {
     if (!preview) return;
@@ -1090,16 +1114,19 @@ export default function AssistantScreen() {
   const today = todayStr();
   const shown = preview?.schedule ?? schedule;
 
-  return (
-    <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
-      <Text style={styles.title}>🏠 今天</Text>
-      <View style={{ marginBottom: 6 }}>
-        <StreakBadge />
-      </View>
-      <Text style={styles.subtitle}>
-        跟 AI 说你要做什么、做完了什么、想怎么调整，或者问它问题；它会结合你所有任务的进度重新安排。随时按 Ctrl+K 回到这里。
-      </Text>
-
+  const isAi = mode === 'ai';
+  const openAiWith = (t: string) => openAi(t);
+  // 「今天」页：今天的卡片；对话、方案、输入框都在「AI」页
+  if (!isAi)
+    return (
+      <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
+        <Text style={styles.title}>🏠 今天</Text>
+        <View style={{ marginBottom: 6 }}>
+          <StreakBadge />
+        </View>
+        <TouchableOpacity style={styles.goAi} onPress={() => openAiWith('')}>
+          <Text style={styles.goAiText}>🤖 跟 AI 说说今天的安排、上传文档拆任务 →（Ctrl+K）</Text>
+        </TouchableOpacity>
       <NowNextCard schedule={schedule} />
       {state && (
         <EnergyQuick
@@ -1124,10 +1151,7 @@ export default function AssistantScreen() {
       {!proposal && (
         <MorningCard
           schedule={schedule}
-          onAdjust={() => {
-            setInput('今天我想调整一下：');
-            inputRef.current?.focus();
-          }}
+          onAdjust={() => openAiWith('今天我想调整一下：')}
         />
       )}
 
@@ -1206,9 +1230,161 @@ export default function AssistantScreen() {
           </View>
         </View>
       )}
+      {state && !proposal && (
+        <GapPanel
+          state={state}
+          schedule={schedule}
+          onChanged={(s, sch) => {
+            setState(s);
+            setSchedule(sch);
+          }}
+          onNote={appendNote}
+        />
+      )}
+
+      {/* 超时跟进 */}
+      {overruns.length > 0 && !proposal && (
+        <View style={styles.overCard}>
+          <Text style={styles.cardTitle}>⏰ 这些任务超出预估了，还要多久？</Text>
+          {overruns.map(o => (
+            <View key={o.task.id} style={styles.overRow}>
+              <Text style={styles.overTitle}>
+                {o.task.title}
+                <Text style={styles.overMeta}>
+                  {'  '}预估 {o.task.estimateMin} 分钟 · 已做 {o.spent} 分钟{o.over > 0 ? ` · 超出 ${o.over} 分钟` : ''}
+                </Text>
+              </Text>
+              <View style={styles.overBtns}>
+                {OVERRUN_OPTIONS.map(opt => (
+                  <TouchableOpacity
+                    key={opt.label}
+                    style={[styles.overBtn, overBusy && styles.btnDisabled]}
+                    disabled={overBusy}
+                    onPress={() => answerOverrun(o.task.id, opt.choice)}
+                  >
+                    <Text style={styles.overBtnText}>{opt.label}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
+          ))}
+          <Text style={styles.mutedSmall}>点一下就会把剩下的时间排进后面的空档。也可以直接在上面跟我说具体情况。</Text>
+        </View>
+      )}
+
+      {state && (
+        <HabitsCard
+          state={state}
+          onMemoriesChanged={m => setState({ ...state, memories: m })}
+          onAsk={text => askAi(text)}
+        />
+      )}
+        {!state && <ActivityIndicator style={{ marginTop: 24 }} />}
+      </ScrollView>
+    );
+  // 「AI」页：上面是对话（占满），方案在对话下面，输入框固定在最底下
+  return (
+    <View style={styles.aiPage}>
+      <View style={styles.aiHeader}>
+        <Text style={styles.title}>🤖 AI 助手</Text>
+        <Text style={styles.aiSub}>说要做什么、做完了什么、想怎么调整；可以粘贴截图，或把 PDF / Word / PPT 拖进来让它拆任务。</Text>
+      </View>
+      {/* 对话 */}
+      <ChatThread
+        fill={isAi}
+        history={history}
+        loading={loading}
+        undoableId={undoableId}
+        onUndo={undoApply}
+        onOption={t => send(t)}
+        onQuote={m => {
+          setQuote(m);
+          setTimeout(() => window.dispatchEvent(new Event(FOCUS_ASSISTANT_EVENT)), 30);
+        }}
+        onDiary={async m => {
+          const d = new Date(m.at);
+          const day = isNaN(d.getTime()) ? todayStr() : toDateStr(d);
+          await appendDiaryText(day, m.content);
+          return `📔 已记进 ${day.slice(5)} 的日记（复盘 → 今日记录 → 日记簿）`;
+        }}
+        onClear={() => saveHistory([])}
+        onDelete={m => saveHistory(history.filter(x => !(x.at === m.at && x.role === m.role && x.content === m.content)))}
+      />
+
+      {proposal ? (
+        <ScrollView style={styles.aiProposalScroll} keyboardShouldPersistTaps="handled">
+      {/* 改动预览 */}
+      {proposal && (
+        <View style={styles.proposal}>
+          <Text style={styles.cardTitle}>📝 调整方案（确认后才会生效）</Text>
+          {proposal.changes.map((c, i) => {
+            const a = proposal.actions[i];
+            const isTask = c.ok && (a.type === 'add_task' || a.type === 'update_task');
+            const base = a.type === 'update_task' ? taskById.get(a.taskId) : undefined;
+            const cost = isTask ? (a as { energyCost?: EnergyCost }).energyCost ?? base?.energyCost ?? 'medium' : undefined;
+            const est = isTask ? (a as { estimateMin?: number }).estimateMin ?? base?.estimateMin ?? 60 : undefined;
+            return (
+              <View key={i} style={styles.changeBlock}>
+                <TouchableOpacity style={styles.changeRow} onPress={() => toggle(i)} disabled={!c.ok}>
+                  <View style={[styles.checkbox, proposal.enabled[i] && styles.checkboxOn, !c.ok && styles.checkboxOff]}>
+                    {proposal.enabled[i] && <Text style={styles.checkMark}>✓</Text>}
+                  </View>
+                  <Text style={[styles.changeText, !c.ok && styles.changeSkipped]}>{c.summary}</Text>
+                </TouchableOpacity>
+                {isTask && proposal.enabled[i] && (
+                  <View style={styles.changeEdit}>
+                    <CostPicker value={cost} onChange={v => editAction(i, { energyCost: v })} />
+                    {a.type === 'update_task' && (
+                      <MinutesInput
+                        value={String(est ?? '')}
+                        onChange={v => v && editAction(i, { estimateMin: Number(v) })}
+                      />
+                    )}
+                  </View>
+                )}
+                {c.ok && proposal.enabled[i] && <ProposalEdit action={a as any} onPatch={p => editAction(i, p)} />}
+              </View>
+            );
+          })}
+          {preview && preview.schedule.unscheduled.length > 0 && (
+            <Text style={styles.warn}>
+              ⚠️ 截止前排不下：{preview.schedule.unscheduled.map(t => t.title).join('、')}
+            </Text>
+          )}
+          <Text style={styles.mutedSmall}>每一项的名字、哪天、几点、多久都可以直接改，拆开的步骤可以删掉或加一步；改完点别处就生效。也可以点「高 / 中 / 低」改耗能，下面的「今天 / 明天」会马上按新方案预览。也可以在上面继续跟我说，比如“写报告放到上午”。</Text>
+          <View style={styles.btnRow}>
+            <TouchableOpacity
+              style={[styles.primaryBtn, (saving || !preview?.count) && styles.btnDisabled]}
+              disabled={saving || !preview?.count}
+              onPress={confirm}
+            >
+              <Text style={styles.primaryText}>确认（{preview?.count ?? 0} 项）</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.secondaryBtn}
+              onPress={() => {
+                setProposal(null);
+                saveHistory(markPending(history, 'dismissed'));
+              }}
+              disabled={saving}
+            >
+              <Text style={styles.secondaryText}>不用了</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
+
+        </ScrollView>
+      ) : null}
+      {error ? (
+        <View style={styles.errorBox}>
+          <Text style={styles.errorText}>{error}</Text>
+        </View>
+      ) : null}
+
       {/* 输入 */}
       <View style={[styles.inputCard, dragOver && { borderColor: '#1976D2', borderStyle: 'dashed', backgroundColor: '#F3F8FF' }]}>
-        {dragOver && <Text style={styles.hint}>松开鼠标，把图片附给 AI</Text>}
+        {dragOver && <Text style={styles.dropHint}>松开鼠标，把图片 / 文档附给 AI</Text>}
         {(docs.length > 0 || docBusy) && (
           <View style={styles.docRow}>
             {docs.map(d => (
@@ -1314,149 +1490,18 @@ export default function AssistantScreen() {
         />
       </View>
 
-      {state && !proposal && (
-        <GapPanel
-          state={state}
-          schedule={schedule}
-          onChanged={(s, sch) => {
-            setState(s);
-            setSchedule(sch);
-          }}
-          onNote={appendNote}
-        />
-      )}
-
-      {error ? (
-        <View style={styles.errorBox}>
-          <Text style={styles.errorText}>{error}</Text>
-        </View>
-      ) : null}
-
-      {/* 对话 */}
-      <ChatThread
-        history={history}
-        loading={loading}
-        undoableId={undoableId}
-        onUndo={undoApply}
-        onOption={t => send(t)}
-        onQuote={m => {
-          setQuote(m);
-          setTimeout(() => window.dispatchEvent(new Event(FOCUS_ASSISTANT_EVENT)), 30);
-        }}
-        onDiary={async m => {
-          const d = new Date(m.at);
-          const day = isNaN(d.getTime()) ? todayStr() : toDateStr(d);
-          await appendDiaryText(day, m.content);
-          return `📔 已记进 ${day.slice(5)} 的日记（复盘 → 今日记录 → 日记簿）`;
-        }}
-        onClear={() => saveHistory([])}
-        onDelete={m => saveHistory(history.filter(x => !(x.at === m.at && x.role === m.role && x.content === m.content)))}
-      />
-
-      {/* 超时跟进 */}
-      {overruns.length > 0 && !proposal && (
-        <View style={styles.overCard}>
-          <Text style={styles.cardTitle}>⏰ 这些任务超出预估了，还要多久？</Text>
-          {overruns.map(o => (
-            <View key={o.task.id} style={styles.overRow}>
-              <Text style={styles.overTitle}>
-                {o.task.title}
-                <Text style={styles.overMeta}>
-                  {'  '}预估 {o.task.estimateMin} 分钟 · 已做 {o.spent} 分钟{o.over > 0 ? ` · 超出 ${o.over} 分钟` : ''}
-                </Text>
-              </Text>
-              <View style={styles.overBtns}>
-                {OVERRUN_OPTIONS.map(opt => (
-                  <TouchableOpacity
-                    key={opt.label}
-                    style={[styles.overBtn, overBusy && styles.btnDisabled]}
-                    disabled={overBusy}
-                    onPress={() => answerOverrun(o.task.id, opt.choice)}
-                  >
-                    <Text style={styles.overBtnText}>{opt.label}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-          ))}
-          <Text style={styles.mutedSmall}>点一下就会把剩下的时间排进后面的空档。也可以直接在上面跟我说具体情况。</Text>
-        </View>
-      )}
-
-      {/* 改动预览 */}
-      {proposal && (
-        <View style={styles.proposal}>
-          <Text style={styles.cardTitle}>📝 调整方案（确认后才会生效）</Text>
-          {proposal.changes.map((c, i) => {
-            const a = proposal.actions[i];
-            const isTask = c.ok && (a.type === 'add_task' || a.type === 'update_task');
-            const base = a.type === 'update_task' ? taskById.get(a.taskId) : undefined;
-            const cost = isTask ? (a as { energyCost?: EnergyCost }).energyCost ?? base?.energyCost ?? 'medium' : undefined;
-            const est = isTask ? (a as { estimateMin?: number }).estimateMin ?? base?.estimateMin ?? 60 : undefined;
-            return (
-              <View key={i} style={styles.changeBlock}>
-                <TouchableOpacity style={styles.changeRow} onPress={() => toggle(i)} disabled={!c.ok}>
-                  <View style={[styles.checkbox, proposal.enabled[i] && styles.checkboxOn, !c.ok && styles.checkboxOff]}>
-                    {proposal.enabled[i] && <Text style={styles.checkMark}>✓</Text>}
-                  </View>
-                  <Text style={[styles.changeText, !c.ok && styles.changeSkipped]}>{c.summary}</Text>
-                </TouchableOpacity>
-                {isTask && proposal.enabled[i] && (
-                  <View style={styles.changeEdit}>
-                    <CostPicker value={cost} onChange={v => editAction(i, { energyCost: v })} />
-                    {a.type === 'update_task' && (
-                      <MinutesInput
-                        value={String(est ?? '')}
-                        onChange={v => v && editAction(i, { estimateMin: Number(v) })}
-                      />
-                    )}
-                  </View>
-                )}
-                {c.ok && proposal.enabled[i] && <ProposalEdit action={a as any} onPatch={p => editAction(i, p)} />}
-              </View>
-            );
-          })}
-          {preview && preview.schedule.unscheduled.length > 0 && (
-            <Text style={styles.warn}>
-              ⚠️ 截止前排不下：{preview.schedule.unscheduled.map(t => t.title).join('、')}
-            </Text>
-          )}
-          <Text style={styles.mutedSmall}>每一项的名字、哪天、几点、多久都可以直接改，拆开的步骤可以删掉或加一步；改完点别处就生效。也可以点「高 / 中 / 低」改耗能，下面的「今天 / 明天」会马上按新方案预览。也可以在上面继续跟我说，比如“写报告放到上午”。</Text>
-          <View style={styles.btnRow}>
-            <TouchableOpacity
-              style={[styles.primaryBtn, (saving || !preview?.count) && styles.btnDisabled]}
-              disabled={saving || !preview?.count}
-              onPress={confirm}
-            >
-              <Text style={styles.primaryText}>确认（{preview?.count ?? 0} 项）</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.secondaryBtn}
-              onPress={() => {
-                setProposal(null);
-                saveHistory(markPending(history, 'dismissed'));
-              }}
-              disabled={saving}
-            >
-              <Text style={styles.secondaryText}>不用了</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      )}
-
-      {state && (
-        <HabitsCard
-          state={state}
-          onMemoriesChanged={m => setState({ ...state, memories: m })}
-          onAsk={text => send(text)}
-        />
-      )}
-      {!state && <ActivityIndicator style={{ marginTop: 24 }} />}
-    </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  aiPage: { flex: 1, minHeight: 0 },
+  aiHeader: { marginBottom: 6 },
+  aiSub: { fontSize: 12, color: '#78909C', marginTop: -4 },
+  aiProposalScroll: { maxHeight: '42vh' as unknown as number, flexGrow: 0, marginTop: 6 },
+  goAi: { alignSelf: 'flex-start', backgroundColor: 'rgba(126,87,194,0.12)', borderRadius: 12, paddingVertical: 7, paddingHorizontal: 12, marginBottom: 10 },
+  goAiText: { color: '#5E35B1', fontSize: 13, fontWeight: '600' },
+  dropHint: { fontSize: 13, color: '#1976D2', fontWeight: '600', marginBottom: 4 },
   docRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 6, alignItems: 'center' },
   docChip: { flexDirection: 'row', alignItems: 'center', maxWidth: 420, backgroundColor: '#EEF3FB', borderRadius: 10, paddingVertical: 4, paddingHorizontal: 8, gap: 6 },
   docChipText: { fontSize: 12, color: '#37474F', flexShrink: 1 },
