@@ -561,7 +561,7 @@ export function generateSchedule(
     if (remaining > 0 || missedDeadline) unscheduled.push(task);
   }
 
-  resequenceDays(items, days, pinnedIds, opts);
+  resequenceDays(items, days, pinnedIds, opts, new Map(tasks.map(t => [t.id, t])));
 
   // 项目缓冲：在最后一个有 DDL 的日子留出缓冲块（可视化）
   const lastDay = days[days.length - 1];
@@ -652,7 +652,13 @@ export { hmToMinutes, minutesToHM, energyLevel };
  * 只动自动排的任务块；固定日程、定了几点的任务、玩的时间都不动，空档里从原来最早那块的时间起依次排，块之间留休息。
  * 排不下（比如中间被固定日程隔开、放不进去）就保持原样。
  */
-export function resequenceDays(items: ScheduleItem[], days: string[], pinnedIds: Set<string>, opts: ScheduleOptions) {
+export function resequenceDays(
+  items: ScheduleItem[],
+  days: string[],
+  pinnedIds: Set<string>,
+  opts: ScheduleOptions,
+  tasksById?: Map<string, { deps?: string[] }>
+) {
   const first = new Set(opts.firstIds ?? []);
   for (const d of days) {
     const manual = opts.dayOrder?.[d];
@@ -676,7 +682,15 @@ export function resequenceDays(items: ScheduleItem[], days: string[], pinnedIds:
       }
       return (first.has(g.taskId) ? 0 : 1000) + g.pos;
     };
-    const desired = groups.slice().sort((a, b) => rank(a) - rank(b));
+    const sorted = groups.slice().sort((a, b) => rank(a) - rank(b));
+    // 有先后的（B 依赖 A）不能被排到 A 前面：按依赖关系修正一遍
+    const depsOf = new Map(tasksById ? [...tasksById].map(([id, t]) => [id, t.deps ?? []] as [string, string[]]) : []);
+    const desired: typeof groups = [];
+    const pending = sorted.slice();
+    while (pending.length) {
+      const idx = pending.findIndex(g => !(depsOf.get(g.taskId) ?? []).some(dep => pending.some(p => p !== g && p.taskId === dep)));
+      desired.push(...pending.splice(idx < 0 ? 0 : idx, 1));
+    }
     if (desired.every((g, i) => g === groups[i])) continue;
 
     const floor = movable[0].startMin;

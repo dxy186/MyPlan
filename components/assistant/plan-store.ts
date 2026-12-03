@@ -988,9 +988,62 @@ export async function saveState(state: PlanState): Promise<void> {
 }
 
 /** 保存应用后的状态，并从现在起重新排程 */
+/**
+ * 有先后顺序的子任务（定了几点的）错过了一段：不把前面那步挪到后面去，
+ * 而是「整体往后顺一格」——错过的那步用下一步的时间，下一步用再下一步的……最后一步交给自动排程往后放。
+ * 这样永远是先做前面的。返回挪了几步。
+ */
+export function shiftMissedChains(state: PlanState, now = new Date(), runningTaskId?: string): number {
+  const nowMs = now.getTime();
+  const pinMs = (t: PlanTask) =>
+    t.notBefore && t.startMin !== undefined ? new Date(`${t.notBefore}T00:00:00`).getTime() + t.startMin * 60000 : null;
+  const worked = (t: PlanTask, since: number) =>
+    state.timeLogs.some(l => l.taskId === t.id && new Date(l.startAt).getTime() >= since - 60 * 60000);
+  const missed = (t: PlanTask) => {
+    const p = pinMs(t);
+    return p !== null && nowMs >= p + 15 * 60000 && t.id !== runningTaskId && !worked(t, p);
+  };
+  const byParent = new Map<string, PlanTask[]>();
+  for (const r of allTasks(state.goals)) {
+    const t = r.task;
+    if (t.parentId && !t.done) (byParent.get(t.parentId) ?? byParent.set(t.parentId, []).get(t.parentId)!).push(t);
+  }
+  let moved = 0;
+  for (const kids of byParent.values()) {
+    for (let guard = 0; guard < kids.length + 2; guard++) {
+      const k = kids.findIndex(t => missed(t));
+      if (k < 0) break;
+      const later = kids.slice(k + 1).filter(t => pinMs(t) !== null && !missed(t));
+      const me = kids[k];
+      if (!later.length) {
+        // 后面没有定了时间的步骤：这一步交给自动排程（从今天起，照样排在前一步之后）
+        delete me.startMin;
+        me.notBefore = toDateStr(now);
+        moved++;
+        continue;
+      }
+      const slots = later.map(t => ({ d: t.notBefore as string, m: t.startMin as number }));
+      me.notBefore = slots[0].d;
+      me.startMin = slots[0].m;
+      for (let i = 0; i < later.length; i++) {
+        if (i + 1 < later.length) {
+          later[i].notBefore = slots[i + 1].d;
+          later[i].startMin = slots[i + 1].m;
+        } else {
+          // 最后一步：不定时间，在原来那天之后自动排（依赖保证它在前一步后面）
+          delete later[i].startMin;
+        }
+      }
+      moved += later.length + 1;
+    }
+  }
+  return moved;
+}
+
 export async function commitState(state: PlanState): Promise<ScheduleResult> {
   markCarried(state, await loadJSON<ScheduleResult | null>(KEYS.schedule, null));
   const running = await loadJSON<RunningInfo | null>('@myplan__gap_timer', null);
+  shiftMissedChains(state, new Date(), running?.taskId);
   const schedule = replan(state, new Date(), running);
   await saveState(state);
   await setMany([[KEYS.schedule, JSON.stringify(schedule)]]);
