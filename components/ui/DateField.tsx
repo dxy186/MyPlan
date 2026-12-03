@@ -1,5 +1,5 @@
 /**
- * 日期输入框：点进去就在下面弹出小日历，可以点选；同时也能直接打字（12-03、12/3、2026-12-03），
+ * 日期输入框：双击就在下面弹出小日历，可以点选；同时也能直接打字（12-03、12/3、2026-12-03），
  * 打出来的日期小日历会跟着跳过去。点日历里的一天、按回车、点别处都会收起。
  * - onChange：输入框内容变了（原样，给外面自己解析）
  * - onPick：从小日历选了一天（YYYY-MM-DD）
@@ -58,6 +58,14 @@ export default function DateField({
     const left = Math.min(Math.max(8, r.left), window.innerWidth - POP_W - 8);
     setPos({ top, left });
   };
+  // 双击输入框弹出小日历（单击照常打字）
+  useEffect(() => {
+    const el = inputRef.current as unknown as HTMLElement | null;
+    if (!el?.addEventListener) return;
+    const on = () => setOpen(true);
+    el.addEventListener('dblclick', on);
+    return () => el.removeEventListener('dblclick', on);
+  }, []);
   useEffect(() => {
     if (!open) return;
     place();
@@ -116,7 +124,6 @@ export default function DateField({
         style={[style, bad && styles.bad]}
         value={value}
         onChangeText={onChange}
-        onFocus={() => setOpen(true)}
         onSubmitEditing={() => {
           setOpen(false);
           onSubmit?.();
