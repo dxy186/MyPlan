@@ -20,6 +20,8 @@ export type ChatMsg = {
   quote?: { at: string; text: string };
   /** 「已应用」那条：能撤销时记着对应的快照 id */
   undoId?: string;
+  /** 这条消息带的文档（读出来的文字，给 AI 接着用） */
+  docs?: { name: string; label: string; text: string }[];
   /** AI 追问时给的选项：点一下就当成回答发出去 */
   options?: string[];
 };
