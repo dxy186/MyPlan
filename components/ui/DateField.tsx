@@ -1,5 +1,5 @@
 /**
- * 日期输入框：单击不做什么；双击才进入编辑——可以打字，同时下面弹出小日历点选；同时也能直接打字（12-03、12/3、2026-12-03），
+ * 日期输入框：点进去就能打字，同时下面弹出小日历点选；同时也能直接打字（12-03、12/3、2026-12-03），
  * 打出来的日期小日历会跟着跳过去。点日历里的一天、按回车、点别处都会收起。
  * - onChange：输入框内容变了（原样，给外面自己解析）
  * - onPick：从小日历选了一天（YYYY-MM-DD）
@@ -19,8 +19,28 @@ function toIso(v: string): string | undefined {
   return undefined;
 }
 
-const POP_W = 300;
-const POP_H = 360;
+const POP_W = 236;
+const POP_H = 270;
+// 小一号的日历
+const SMALL_THEME = {
+  textDayFontSize: 12,
+  textMonthFontSize: 13,
+  textDayHeaderFontSize: 10,
+  arrowColor: '#7E57C2',
+  todayTextColor: '#7E57C2',
+  'stylesheet.calendar.header': {
+    header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 0, paddingHorizontal: 2 },
+    week: { marginTop: 2, flexDirection: 'row', justifyContent: 'space-around' },
+  },
+  'stylesheet.calendar.main': {
+    container: { paddingLeft: 2, paddingRight: 2 },
+    week: { marginVertical: 1, flexDirection: 'row', justifyContent: 'space-around' },
+  },
+  'stylesheet.day.basic': {
+    base: { width: 26, height: 26, alignItems: 'center', justifyContent: 'center' },
+    text: { marginTop: 0, fontSize: 12 },
+  },
+} as unknown as Record<string, unknown>;
 
 export default function DateField({
   value,
@@ -44,8 +64,7 @@ export default function DateField({
   onBlur?: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  // 双击后才能打字（单击不进入编辑）
-  const [editing, setEditing] = useState(!!autoFocus);
+
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const inputRef = useRef<TextInput>(null);
   const iso = toIso(value);
@@ -60,24 +79,6 @@ export default function DateField({
     const left = Math.min(Math.max(8, r.left), window.innerWidth - POP_W - 8);
     setPos({ top, left });
   };
-  // 双击输入框弹出小日历（单击照常打字）
-  useEffect(() => {
-    const el = inputRef.current as unknown as HTMLElement | null;
-    if (!el?.addEventListener) return;
-    const on = () => {
-      setEditing(true);
-      setOpen(true);
-      // 变成可编辑后把光标放进去
-      setTimeout(() => {
-        const node = inputRef.current as unknown as HTMLInputElement | null;
-        node?.focus?.();
-        const n = node?.value?.length ?? 0;
-        node?.setSelectionRange?.(n, n);
-      }, 0);
-    };
-    el.addEventListener('dblclick', on);
-    return () => el.removeEventListener('dblclick', on);
-  }, []);
   useEffect(() => {
     if (!open) return;
     place();
@@ -110,6 +111,7 @@ export default function DateField({
                 }}
                 firstDay={0}
                 enableSwipeMonths
+                theme={SMALL_THEME as never}
               />
               {value ? (
                 <TouchableOpacity
@@ -140,17 +142,15 @@ export default function DateField({
           setOpen(false);
           onSubmit?.();
         }}
-        selectTextOnFocus={false}
+        onFocus={() => setOpen(true)}
         onBlur={() => {
           setOpen(false);
-          setEditing(false);
           onBlur?.();
         }}
-        editable={editing}
         onKeyPress={(e: { nativeEvent: { key: string } }) => {
           if (e.nativeEvent.key === 'Escape') setOpen(false);
         }}
-        placeholder={placeholder ? `${placeholder}（双击）` : '双击选日期'}
+        placeholder={placeholder ?? '选日期'}
         placeholderTextColor="#aaa"
         autoFocus={autoFocus}
       />
@@ -164,7 +164,7 @@ const styles = StyleSheet.create({
   card: {
     backgroundColor: '#fff',
     borderRadius: 12,
-    padding: 6,
+    padding: 4,
     borderWidth: 1,
     borderColor: '#E0E6F0',
     shadowColor: '#000',
@@ -172,6 +172,6 @@ const styles = StyleSheet.create({
     shadowRadius: 12,
     shadowOffset: { width: 0, height: 4 },
   },
-  clearBtn: { alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 4 },
-  clear: { color: '#E53935', fontSize: 13 },
+  clearBtn: { alignSelf: 'flex-start', paddingHorizontal: 8, paddingVertical: 2 },
+  clear: { color: '#E53935', fontSize: 12 },
 });
