@@ -1,4 +1,5 @@
 /** 任务 → ⭐ 重要事件：生日、纪念日、考试日、出发…只在日历上标出来，不当任务 */
+import DateField from '@/components/ui/DateField';
 import React, { useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
@@ -130,7 +131,7 @@ export default function EventsPanel() {
         </Text>
         <View style={styles.form}>
           <TextInput style={[styles.input, { flex: 1, minWidth: 160 }]} value={title} onChangeText={setTitle} placeholder="比如：妈妈生日" placeholderTextColor="#9AA4B2" />
-          <TextInput style={[styles.input, { width: 120 }, date && !d0 && styles.bad]} value={date} onChangeText={setDate} placeholder="日期 12-03" placeholderTextColor="#9AA4B2" />
+          <DateField style={[styles.input, { width: 120 }]} bad={!!date && !d0} value={date} onChange={setDate} onSubmit={submit} placeholder="日期 12-03" />
           <TextInput style={[styles.input, { width: 90 }, !timeOk && styles.bad]} value={time} onChangeText={setTime} placeholder="几点（可空）" placeholderTextColor="#9AA4B2" />
         </View>
         <View style={styles.form}>

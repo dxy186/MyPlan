@@ -2,6 +2,7 @@
  * 📋 全部任务：唯一的一份任务列表（按目标分组），可以筛选、勾完成、改时长耗能、开始计时、加任务。
  * 所有改动都会从现在起重新排程，今天页 / 日历 / AI 看到的都是同一份。
  */
+import DateField from '@/components/ui/DateField';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
@@ -144,7 +145,21 @@ function normTime(v: string): string | null {
 }
 
 /** 「哪天做 · 几点开始」：快捷选今天 / 明天 / 后天，也可以手填 */
-function StartPicker({ date, time, onDate, onTime }: { date: string; time: string; onDate: (v: string) => void; onTime: (v: string) => void }) {
+function StartPicker({
+  date,
+  time,
+  onDate,
+  onTime,
+  onSubmit,
+  onPickDate,
+}: {
+  date: string;
+  time: string;
+  onDate: (v: string) => void;
+  onTime: (v: string) => void;
+  onSubmit?: () => void;
+  onPickDate?: (d: string) => void;
+}) {
   const today = todayStr();
   const quick = [
     { label: '今天', v: today },
@@ -157,21 +172,32 @@ function StartPicker({ date, time, onDate, onTime }: { date: string; time: strin
     <View style={styles.row}>
       <Text style={styles.lbl}>开始</Text>
       {quick.map(q => (
-        <TouchableOpacity key={q.label} style={[styles.chip, normDate(date) === q.v && styles.chipBlue]} onPress={() => onDate(normDate(date) === q.v ? '' : q.v)}>
+        <TouchableOpacity
+          key={q.label}
+          style={[styles.chip, normDate(date) === q.v && styles.chipBlue]}
+          onPress={() => {
+            const v = normDate(date) === q.v ? '' : q.v;
+            onDate(v);
+            onPickDate?.(v);
+          }}
+        >
           <Text style={[styles.chipText, normDate(date) === q.v && styles.chipTextOn]}>{q.label}</Text>
         </TouchableOpacity>
       ))}
-      <TextInput
-        style={[styles.input, styles.dateInput, dBad && styles.inputBad]}
+      <DateField
+        style={[styles.input, styles.dateInput]}
+        bad={dBad}
         value={date}
-        onChangeText={onDate}
+        onChange={onDate}
+        onPick={onPickDate}
+        onSubmit={onSubmit}
         placeholder="哪天 11-30，可空"
-        placeholderTextColor="#aaa"
       />
       <TextInput
         style={[styles.input, { width: 92 }, tBad && styles.inputBad]}
         value={time}
         onChangeText={onTime}
+        onSubmitEditing={onSubmit}
         placeholder="几点 14:00"
         placeholderTextColor="#aaa"
       />
@@ -210,10 +236,12 @@ function AddSubtaskRow({ indent, first, onAdd }: { indent: number; first: boolea
       />
       <TextInput style={[styles.input, styles.small]} value={min} onChangeText={setMin} keyboardType="numeric" placeholder="分钟" />
       <Text style={styles.lbl}>分钟</Text>
-      <TextInput
-        style={[styles.input, styles.dateInput, !dateOk && styles.inputBad]}
+      <DateField
+        style={[styles.input, styles.dateInput]}
+        bad={!dateOk}
         value={date}
-        onChangeText={setDate}
+        onChange={setDate}
+        onSubmit={submit}
         placeholder="哪天做（可空，如 12/3）"
       />
       <TouchableOpacity style={[styles.chip, styles.chipBlue, !title.trim() && { opacity: 0.5 }]} onPress={submit} disabled={!title.trim()}>
@@ -234,7 +262,7 @@ function TaskEditor({
   parentDue,
 }: {
   task: PlanTask;
-  onSave: (a: AssistantAction) => void;
+  onSave: (a: AssistantAction, keepOpen?: boolean) => void;
   onDelete: () => void;
   onClose: () => void;
   /** 子任务：父任务的截止日（自己没设时跟它一致） */
@@ -249,15 +277,40 @@ function TaskEditor({
   const [startTime, setStartTime] = useState(task.startMin !== undefined ? minutesToHM(task.startMin) : '');
   const dueOk = normDate(due) !== null;
   const startOk = normDate(startDate) !== null && normTime(startTime) !== null;
+  // 保存并重排；keepOpen = 按回车 / 点日历时自动保存，编辑框不关
+  const save = (keepOpen: boolean, over: { due?: string; startDate?: string } = {}) => {
+    const dueV = over.due ?? due;
+    const sdV = over.startDate ?? startDate;
+    if (!title.trim() || Number(minutes) < 5 || normDate(dueV) === null || normDate(sdV) === null || normTime(startTime) === null) return;
+    const nd = normDate(dueV) || null;
+    const sd = normDate(sdV) || null;
+    const st = normTime(startTime) || null;
+    onSave(
+      {
+        type: 'update_task',
+        taskId: task.id,
+        title: title.trim(),
+        estimateMin: Number(minutes),
+        energyCost: cost,
+        due: nd,
+        notBefore: sd ?? (st ? todayStr() : null),
+        startTime: st,
+        window: win,
+      },
+      keepOpen
+    );
+  };
+  const enter = () => save(true);
   return (
     <View style={styles.editor}>
-      <TextInput style={styles.input} value={title} onChangeText={setTitle} />
+      <TextInput style={styles.input} value={title} onChangeText={setTitle} onSubmitEditing={enter} />
       <View style={styles.row}>
         <Text style={styles.lbl}>时长</Text>
         <TextInput
           style={[styles.input, styles.small]}
           value={minutes}
           onChangeText={t => setMinutes(t.replace(/[^0-9]/g, ''))}
+          onSubmitEditing={enter}
           keyboardType="number-pad"
         />
         <Text style={styles.lbl}>分钟　耗能</Text>
@@ -273,12 +326,14 @@ function TaskEditor({
       </View>
       <View style={styles.row}>
         <Text style={styles.lbl}>截止</Text>
-        <TextInput
-          style={[styles.input, styles.dateInput, !dueOk && styles.inputBad]}
+        <DateField
+          style={[styles.input, styles.dateInput]}
+          bad={!dueOk}
           value={due}
-          onChangeText={setDue}
+          onChange={setDue}
+          onPick={d => save(true, { due: d })}
+          onSubmit={enter}
           placeholder={parentDue ? `空 = 跟父任务 ${parentDue.slice(5)}` : '11-30，可空'}
-          placeholderTextColor="#aaa"
         />
         <Text style={styles.lbl}>时段</Text>
         {WINDOWS.map(w => (
@@ -287,27 +342,20 @@ function TaskEditor({
           </TouchableOpacity>
         ))}
       </View>
-      <StartPicker date={startDate} time={startTime} onDate={setStartDate} onTime={setStartTime} />
+      <StartPicker
+        date={startDate}
+        time={startTime}
+        onDate={setStartDate}
+        onTime={setStartTime}
+        onSubmit={enter}
+        onPickDate={d => save(true, { startDate: d })}
+      />
+      <Text style={styles.hint}>改完任意一格按回车，或在小日历里点一天，就会自动保存并重排。</Text>
       <View style={styles.row}>
         <TouchableOpacity
           style={[styles.btn, (!title.trim() || Number(minutes) < 5 || !dueOk || !startOk) && styles.disabled]}
           disabled={!title.trim() || Number(minutes) < 5 || !dueOk || !startOk}
-          onPress={() => {
-            const nd = normDate(due) || null;
-            const sd = normDate(startDate) || null;
-            const st = normTime(startTime) || null;
-            onSave({
-              type: 'update_task',
-              taskId: task.id,
-              title: title.trim(),
-              estimateMin: Number(minutes),
-              energyCost: cost,
-              due: nd,
-              notBefore: sd ?? (st ? todayStr() : null),
-              startTime: st,
-              window: win,
-            });
-          }}
+          onPress={() => save(false)}
         >
           <Text style={styles.btnText}>保存并重排</Text>
         </TouchableOpacity>
@@ -419,12 +467,12 @@ export default function TaskList() {
     }
   };
 
-  const runAction = (a: AssistantAction) =>
+  const runAction = (a: AssistantAction, keepOpen = false) =>
     mutate(s => {
       const { next, changes } = applyActions(s, [a]);
       if (!changes[0]?.ok) throw new Error(changes[0]?.summary);
       Object.assign(s, next);
-      setEditing(null);
+      if (!keepOpen) setEditing(null);
       return changes[0].summary;
     });
 
