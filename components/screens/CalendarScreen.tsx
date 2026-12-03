@@ -101,6 +101,11 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
   }, []);
   // 任务 id → 截止日（给自动排进来的任务显示「x 号截止」）
   const [scheduledDue, setScheduledDue] = useState<Map<string, string>>(new Map());
+  // 用户在「这天的事项」里手动排过的顺序（日期 → 事项 id 先后），日常任务和自动排的混在一起
+  const [dayOrderMap, setDayOrderMap] = useState<Record<string, string[]>>({});
+  useEffect(() => {
+    if (currentEditDate) loadPlanState().then(st => setDayOrderMap(st.dayOrder ?? {}));
+  }, [currentEditDate]);
   const [itemStyles, setItemStyles] = useState<Record<string, CalendarStyle>>({});
   // 自动排进各天的任务块（浅灰斜体显示，和自己写的事项区分）
   const [scheduled, setScheduled] = useState<ScheduleItem[]>([]);
@@ -873,20 +878,39 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
     if (b && b.date === e.item.date) return b.startMin;
     return e.item.ddl ? -2 : -1;
   };
+  const entryId = (e: DayEntry) => (e.kind === 'auto' ? e.a.taskId : e.item.id);
+  const manualOrder = currentEditDate ? dayOrderMap[currentEditDate] : undefined;
+  const orderRank = (e: DayEntry) => {
+    const k = manualOrder ? manualOrder.indexOf(entryId(e)) : -1;
+    return k >= 0 ? k : 10000;
+  };
   const dayEntries: DayEntry[] = [
     ...[
       ...itemsForSelectedDay.map((item, idx) => ({ kind: 'item' as const, item, idx })).filter(e => !e.item.completed),
       ...autosForSelectedDay.map(a => ({ kind: 'auto' as const, a })),
     ]
       .map((e, i) => ({ e: e as DayEntry, i }))
-      .sort((x, y) => entryStart(x.e) - entryStart(y.e) || x.i - y.i)
+      // 手动排过就按手动的顺序；没排过（或新出现的）按开始时间
+      .sort((x, y) => orderRank(x.e) - orderRank(y.e) || entryStart(x.e) - entryStart(y.e) || x.i - y.i)
       .map(x => x.e),
     ...itemsForSelectedDay.map((item, idx) => ({ kind: 'item' as const, item, idx })).filter(e => e.item.completed),
   ];
-  // 这天排了时间、还没做完的任务（按时间先后）：它们之间用 ▲▼ 换位置
-  const timedIds = dayEntries
-    .filter(e => (e.kind === 'auto' || !e.item.completed) && entryStart(e) >= 0)
-    .map(e => (e.kind === 'auto' ? e.a.taskId : e.item.id));
+  // 这天还没做完的所有事项（日常任务 + 自动排的），按显示顺序：▲▼ 在它们之间换位置
+  const timedIds = dayEntries.filter(e => e.kind === 'auto' || !e.item.completed).map(entryId);
+  const moveEntry = async (id: string, dir: -1 | 1) => {
+    if (!currentEditDate) return;
+    const k = timedIds.indexOf(id);
+    const j = k + dir;
+    if (k < 0 || j < 0 || j >= timedIds.length) return;
+    const list = timedIds.slice();
+    [list[k], list[j]] = [list[j], list[k]];
+    setDayOrderMap(m => ({ ...m, [currentEditDate]: list }));
+    const st = await loadPlanState();
+    st.dayOrder = { ...(st.dayOrder ?? {}), [currentEditDate]: list };
+    // 排了时间的按新顺序重排开始 / 结束时间
+    await commitState(st);
+    await loadCalendarItems();
+  };
   const TimedArrows = ({ id }: { id: string }) => {
     const k = timedIds.indexOf(id);
     if (k < 0 || timedIds.length < 2) return null;
@@ -894,10 +918,10 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
     const bottom = k === timedIds.length - 1;
     return (
       <View style={styles.orderCol}>
-        <TouchableOpacity onPress={() => !top && moveTimed(id, timedIds[k - 1])} disabled={top}>
+        <TouchableOpacity onPress={() => !top && moveEntry(id, -1)} disabled={top}>
           <Text style={[styles.arrowText, top && styles.arrowDisabled]}>▲</Text>
         </TouchableOpacity>
-        <TouchableOpacity onPress={() => !bottom && moveTimed(id, timedIds[k + 1])} disabled={bottom}>
+        <TouchableOpacity onPress={() => !bottom && moveEntry(id, 1)} disabled={bottom}>
           <Text style={[styles.arrowText, bottom && styles.arrowDisabled]}>▼</Text>
         </TouchableOpacity>
       </View>
@@ -1077,6 +1101,23 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
                         >
                           <Text style={{ fontSize: 15 }}>🧩</Text>
                         </TouchableOpacity>
+                        {/* 删掉这个任务（是子任务的话，父任务里也删掉这一步、总时长跟着变） */}
+                        <TouchableOpacity
+                          onPress={async () => {
+                            const st = await loadPlanState();
+                            const ref = allTasks(st.goals).find(r => r.task.id === entry.a.taskId);
+                            const parent = ref?.task.parentId ? allTasks(st.goals).find(r => r.task.id === ref.task.parentId) : undefined;
+                            const ok = await confirmAsync(
+                              `删除「${entry.a.title}」？${parent ? `\n它是「${parent.task.title}」的一步，那边也会删掉这一步。` : ''}`,
+                              { okText: '删除', danger: true }
+                            );
+                            if (ok) await runTaskAction({ type: 'delete_task', taskId: entry.a.taskId });
+                          }}
+                          style={styles.rowBtn}
+                          accessibilityLabel="删除这个任务"
+                        >
+                          <Text style={styles.deleteX}>✕</Text>
+                        </TouchableOpacity>
                       </View>
                     ) : ((item: CalendarItem, idx: number) => (
                       <View key={item.id}>
@@ -1139,7 +1180,7 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
                           </TouchableOpacity>
                         )}
                         {/* 调整顺序：排了时间的和别的任务按时间换位置；没定时间的在同一天内上移 / 下移 */}
-                        {timedIds.includes(item.id) ? <TimedArrows id={item.id} /> : (
+                        {!item.completed && timedIds.includes(item.id) ? <TimedArrows id={item.id} /> : (
                         <View style={styles.orderCol}>
                           <TouchableOpacity
                             onPress={() => moveItem(item.id, -1)}
@@ -1415,6 +1456,7 @@ const styles = StyleSheet.create({
   progressStats: { fontSize: 12, color: '#5776A5', marginLeft: 8, fontWeight: '600' },
   runningPill: { backgroundColor: '#7E57C2', borderRadius: 14, paddingVertical: 4, paddingHorizontal: 8, marginLeft: 4 },
   runningPillText: { color: '#fff', fontSize: 12, fontWeight: '700' },
+  deleteX: { fontSize: 16, color: '#E53935' },
   carriedTag: { fontSize: 11, color: '#A0789E', fontWeight: '600' },
   dayCell: {
     alignItems: 'flex-start',
