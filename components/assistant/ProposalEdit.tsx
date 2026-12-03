@@ -2,6 +2,7 @@
  * AI 方案里每一项的细节编辑：名字、哪天、几点、多久；拆成几步的可以改每一步、删一步、加一步。
  * 改完（离开输入框 / 回车）就更新方案预览，点「确认」才真正生效。
  */
+import DateField from '@/components/ui/DateField';
 import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
@@ -53,6 +54,27 @@ function Field({
   );
 }
 
+/** 日期格：可以打字，也可以点 📅 选；回车 / 选好 / 离开时提交 */
+function DateCell({ value, placeholder, onCommit }: { value: string; placeholder?: string; onCommit: (v: string) => boolean | void }) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const commit = (v = draft) => {
+    if (v === value) return;
+    if (onCommit(v) === false) setDraft(value);
+  };
+  return (
+    <DateField
+      style={[styles.input, { width: 58 }]}
+      value={draft}
+      onChange={setDraft}
+      onPick={d => commit(d)}
+      onSubmit={() => commit()}
+      onBlur={() => commit()}
+      placeholder={placeholder}
+    />
+  );
+}
+
 /** 一行：名字 / 哪天 / 几点 / 多少分钟 [/ 删除] */
 function Row({
   title,
@@ -75,10 +97,9 @@ function Row({
   return (
     <View style={styles.row}>
       <Field value={title} flex onCommit={v => (v.trim() ? onChange({ title: v.trim() }) : false)} />
-      <Field
+      <DateCell
         value={dateLabel(date)}
         placeholder={dateHint}
-        width={58}
         onCommit={v => {
           if (!v.trim()) return onChange({ date: undefined });
           const d = parseDateInput(v, today);
@@ -131,10 +152,9 @@ export default function ProposalEdit({ action, onPatch }: { action: Any; onPatch
             <Text style={styles.label}>大任务</Text>
             <Field value={String(action.title ?? '')} flex onCommit={v => (v.trim() ? onPatch({ title: v.trim() }) : false)} />
             <Text style={styles.label}>截止</Text>
-            <Field
+            <DateCell
               value={dateLabel(action.due)}
               placeholder="无"
-              width={58}
               onCommit={v => {
                 if (!v.trim()) return onPatch({ due: undefined });
                 const d = parseDateInput(v, todayStr());
@@ -186,10 +206,9 @@ export default function ProposalEdit({ action, onPatch }: { action: Any; onPatch
         {action.type === 'add_task' ? (
           <View style={styles.row}>
             <Text style={styles.label}>截止</Text>
-            <Field
+            <DateCell
               value={dateLabel(action.due)}
               placeholder="无"
-              width={58}
               onCommit={v => {
                 if (!v.trim()) return onPatch({ due: undefined });
                 const d = parseDateInput(v, todayStr());

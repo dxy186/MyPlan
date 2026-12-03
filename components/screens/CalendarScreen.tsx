@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import DateField from '@/components/ui/DateField';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Modal,
@@ -1225,13 +1226,14 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
                         </TouchableOpacity>
                         {showDatePickerFor === item.id && (
                           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                            <TextInput
+                            <DateField
                               placeholder="YYYY-MM-DD"
                               autoFocus
                               style={styles.dateInput}
                               value={item.date}
-                              onChangeText={text => editItemDate(item.id, text)}
-                              onBlur={() => setShowDatePickerFor(null)}
+                              onChange={text => editItemDate(item.id, text)}
+                              onPick={() => setShowDatePickerFor(null)}
+                              onSubmit={() => setShowDatePickerFor(null)}
                             />
                             <TouchableOpacity onPress={() => setShowDatePickerFor(null)}>
                               <Text style={{ color: '#bbb', marginLeft: 6 }}>✕</Text>
