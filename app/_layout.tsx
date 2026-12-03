@@ -59,7 +59,7 @@ function cardOverrideCss(alpha: number): string {
 const NAVS = [
   { name: '日历', key: 'calendar', icon: '📅' },
   { name: '今天', key: 'today', icon: '🏠' },
-  { name: 'AI', key: 'ai', icon: '🤖' },
+  { name: 'AI', key: 'ai', icon: '💬' },
   { name: '任务', key: 'tasks', icon: '📋' },
   { name: '复盘', key: 'review', icon: '📊' },
   { name: '设置', key: 'settings', icon: '⚙️' },
