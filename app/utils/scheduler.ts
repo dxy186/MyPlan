@@ -683,11 +683,15 @@ export function resequenceDays(
       return (first.has(g.taskId) ? 0 : 1000) + g.pos;
     };
     const sorted = groups.slice().sort((a, b) => rank(a) - rank(b));
-    // 有先后的（B 依赖 A）不能被排到 A 前面：按依赖关系修正一遍
+    // 有先后的（B 依赖 A）不能被排到 A 前面：按依赖关系修正一遍（用户手动调过顺序的日子例外，按他调的来）
     const depsOf = new Map(tasksById ? [...tasksById].map(([id, t]) => [id, t.deps ?? []] as [string, string[]]) : []);
     const desired: typeof groups = [];
     const pending = sorted.slice();
     while (pending.length) {
+      if (manual?.length) {
+        desired.push(...pending.splice(0));
+        break;
+      }
       const idx = pending.findIndex(g => !(depsOf.get(g.taskId) ?? []).some(dep => pending.some(p => p !== g && p.taskId === dep)));
       desired.push(...pending.splice(idx < 0 ? 0 : idx, 1));
     }
