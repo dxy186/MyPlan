@@ -1286,7 +1286,7 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
   return (
     <View style={styles.aiPage}>
       <View style={styles.aiHeader}>
-        <Text style={styles.title}>💬 AI 助手</Text>
+        <Text style={styles.aiTitle}>💬 对话</Text>
         <Text style={styles.aiSub}>说要做什么、做完了什么、想怎么调整；可以粘贴截图，或把 PDF / Word / PPT 拖进来让它拆任务。</Text>
       </View>
       {/* 对话 */}
@@ -1497,7 +1497,8 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
 const styles = StyleSheet.create({
   aiPage: { flex: 1, minHeight: 0 },
   aiHeader: { marginBottom: 6 },
-  aiSub: { fontSize: 12, color: '#78909C', marginTop: -4 },
+  aiTitle: { fontSize: 17, fontWeight: '700', color: '#263238', marginBottom: 2 },
+  aiSub: { fontSize: 12, color: '#78909C' },
   aiProposalScroll: { maxHeight: '42vh' as unknown as number, flexGrow: 0, marginTop: 6 },
   goAi: { alignSelf: 'flex-start', backgroundColor: 'rgba(126,87,194,0.12)', borderRadius: 12, paddingVertical: 7, paddingHorizontal: 12, marginBottom: 10 },
   goAiText: { color: '#5E35B1', fontSize: 13, fontWeight: '600' },
