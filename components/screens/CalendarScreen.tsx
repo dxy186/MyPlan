@@ -103,9 +103,6 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
   const [scheduledDue, setScheduledDue] = useState<Map<string, string>>(new Map());
   // 用户在「这天的事项」里手动排过的顺序（日期 → 事项 id 先后），日常任务和自动排的混在一起
   const [dayOrderMap, setDayOrderMap] = useState<Record<string, string[]>>({});
-  useEffect(() => {
-    if (currentEditDate) loadPlanState().then(st => setDayOrderMap(st.dayOrder ?? {}));
-  }, [currentEditDate]);
   const [itemStyles, setItemStyles] = useState<Record<string, CalendarStyle>>({});
   // 自动排进各天的任务块（浅灰斜体显示，和自己写的事项区分）
   const [scheduled, setScheduled] = useState<ScheduleItem[]>([]);
@@ -198,6 +195,10 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
   }, [todayStr]);
 
   const [currentEditDate, setCurrentEditDate] = useState<string>('');
+  // 打开某天时读一下这天手动排过的顺序
+  useEffect(() => {
+    if (currentEditDate) loadPlanState().then(st => setDayOrderMap(st.dayOrder ?? {}));
+  }, [currentEditDate]);
   // 点开早上提醒：直接打开今天的弹窗
   useEffect(() => {
     const open = () => {
