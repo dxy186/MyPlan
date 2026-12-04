@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { announceDeleted, snapshotBeforeDelete } from '@/components/assistant/undo';
 import DateField from '@/components/ui/DateField';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -544,7 +545,10 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
     const item = calendarItems.find(ci => ci.id === itemId);
     if (!item) return;
     setCalendarItems(items => items.filter(ci => ci.id !== itemId));
+    const delTitle = calendarItems.find(i => i.id === itemId)?.title ?? '任务';
+    await snapshotBeforeDelete(delTitle);
     await runTaskAction({ type: 'delete_task', taskId: itemId });
+    announceDeleted(delTitle);
   };
 
   // ---------- 调整顺序 / 重命名 ----------
@@ -1113,7 +1117,11 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
                               `删除「${entry.a.title}」？${parent ? `\n它是「${parent.task.title}」的一步，那边也会删掉这一步。` : ''}`,
                               { okText: '删除', danger: true }
                             );
-                            if (ok) await runTaskAction({ type: 'delete_task', taskId: entry.a.taskId });
+                            if (ok) {
+                              await snapshotBeforeDelete(entry.a.title);
+                              await runTaskAction({ type: 'delete_task', taskId: entry.a.taskId });
+                              announceDeleted(entry.a.title);
+                            }
                           }}
                           style={styles.rowBtn}
                           accessibilityLabel="删除这个任务"
