@@ -2,6 +2,7 @@
  * 📋 全部任务：唯一的一份任务列表（按目标分组），可以筛选、勾完成、改时长耗能、开始计时、加任务。
  * 所有改动都会从现在起重新排程，今天页 / 日历 / AI 看到的都是同一份。
  */
+import { announceDeleted, snapshotBeforeDelete } from '@/components/assistant/undo';
 import DateField from '@/components/ui/DateField';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
@@ -950,7 +951,14 @@ export default function TaskList() {
                         {depth > 0 && (
                           <TouchableOpacity
                             style={styles.play}
-                            onPress={() => confirmBox(`删除子任务「${t.title}」？`).then(ok => ok && runAction({ type: 'delete_task', taskId: t.id }))}
+                            onPress={() =>
+                              confirmBox(`删除子任务「${t.title}」？`).then(async ok => {
+                                if (!ok) return;
+                                await snapshotBeforeDelete(t.title);
+                                await runAction({ type: 'delete_task', taskId: t.id });
+                                announceDeleted(t.title);
+                              })
+                            }
                           >
                             <Text style={[styles.playText, { color: '#E53935' }]}>✕</Text>
                           </TouchableOpacity>
@@ -1041,7 +1049,12 @@ export default function TaskList() {
                             const msgText = t.split
                               ? `删除「${t.title}」和它的 ${allKids.length} 个子任务？`
                               : `删除任务「${t.title}」？`;
-                            confirmBox(msgText).then(ok => ok && runAction({ type: 'delete_task', taskId: t.id }));
+                            confirmBox(msgText).then(async ok => {
+                              if (!ok) return;
+                              await snapshotBeforeDelete(t.title);
+                              await runAction({ type: 'delete_task', taskId: t.id });
+                              announceDeleted(t.title);
+                            });
                           }}
                         />
                       )}

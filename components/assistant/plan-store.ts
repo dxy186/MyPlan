@@ -385,6 +385,8 @@ export type AssistantAction =
       /** 这一步哪天做（可省略） */
       date?: string;
       startTime?: string;
+      /** 插在哪一步前面（同一个父任务下已有子任务的 id）；不填 = 加在最后 */
+      beforeId?: string;
     }
   | {
       type: 'add_fixed_event';
@@ -778,6 +780,31 @@ export function applyActions(
           if (!parent.split) {
             // 第一次手动加子任务：原任务变成父任务，这一步是它的第一个子任务
             child = splitTaskInGoals(next.goals, parent.id, [{ title, estimateMin: est, energyCost: cost, date: date || todayStr() }])[0];
+          } else if (a.beforeId && allTasks(next.goals).some(r => r.task.id === a.beforeId && r.task.parentId === parent.id)) {
+            // 插在某一步前面：新的一步接在那步原来的前一步后面，那步改成接在新的一步后面
+            const kids = allTasks(next.goals).filter(r => r.task.parentId === parent.id).map(r => r.task);
+            const nextStep = kids.find(k => k.id === a.beforeId) as PlanTask;
+            const kidIds = new Set(kids.map(k => k.id));
+            child = {
+              id: randomId(),
+              title,
+              estimateMin: est,
+              energyCost: cost,
+              notBefore: nextStep.notBefore,
+              deps: [...nextStep.deps],
+              done: false,
+              createdAt: new Date().toISOString(),
+              parentId: parent.id,
+            };
+            nextStep.deps = [...nextStep.deps.filter(d => !kidIds.has(d) && !parent.deps.includes(d)), child.id];
+            const m = ref.goal.milestones[ref.milestoneIdx];
+            const at = m.tasks.findIndex(t => t.id === nextStep.id);
+            m.tasks.splice(at < 0 ? m.tasks.length : at, 0, child);
+            parent.estimateMin = kids.reduce((k, t) => k + t.estimateMin, 0) + est;
+            if (parent.done) {
+              parent.done = false;
+              delete parent.doneAt;
+            }
           } else {
             const kids = allTasks(next.goals).filter(r => r.task.parentId === parent.id).map(r => r.task);
             const last = kids[kids.length - 1];
@@ -815,7 +842,9 @@ export function applyActions(
           changes.push({
             action: a,
             ok: true,
-            summary: `➕ 给「${parent.title}」加了子任务「${title}」（${est} 分钟${date ? `，${date.slice(5)} 起` : ''}）`,
+            summary: `➕ 给「${parent.title}」加了子任务「${title}」（${est} 分钟${date ? `，${date.slice(5)} 起` : ''}${
+              a.beforeId ? `，排在「${allTasks(next.goals).find(r => r.task.id === a.beforeId)?.task.title ?? ''}」前面` : ''
+            }）`,
           });
           break;
         }
@@ -1328,7 +1357,8 @@ reply 的写法：
 - {"type":"complete_task","taskId":"已有任务 id"}
 - {"type":"log_progress","taskId":"已有任务 id","note":"7 页只学了 2 页","doneRatio":0.29,"minutes":可选}  ← 做了一部分时用：记进时间记录和复盘，按实际速度改预估
 - {"type":"delete_task","taskId":"已有任务 id"}
-- {"type":"add_subtask","parentId":"已有任务 id","title":"新的一步","estimateMin":分钟,"energyCost":"high|medium|low","date":"YYYY-MM-DD（可省略）"}  （给已有任务加一个子任务，加在最后一步后面；还没拆过的任务会变成父任务。删子任务用 delete_task）
+- {"type":"add_subtask","parentId":"已有任务 id","title":"新的一步","estimateMin":分钟,"energyCost":"high|medium|low","date":"YYYY-MM-DD（可省略）","beforeId":"插在哪一步前面（可省略）"}  （给已有任务加一个子任务：默认加在最后一步后面；要放在中间 / 最前面就填 beforeId = 那一步的 id，顺序会自动接好。还没拆过的任务会变成父任务。删子任务用 delete_task）
+  · **补回 / 加上某个大任务的一步**（比如「刚才误删了一步，加回来」「北京地理 pre 再加一步查资料」）一定用 add_subtask 挂到那个父任务下面，按逻辑顺序填 beforeId（比如「写骨架」要在「写正文」前面），不要用 add_task 单独加成一个任务。
 - {"type":"add_fixed_event","title":"名称","date":"YYYY-MM-DD","start":"HH:MM","end":"HH:MM","kind":"course|meeting|ticket|other"}  （每周重复的用 "weekday":0-6 代替 date，0 是周日）
 - {"type":"delete_fixed_event","eventId":"已有固定日程 id"}
 - {"type":"remember","text":"一句话的长期偏好，如：周末上午不安排学习"}
