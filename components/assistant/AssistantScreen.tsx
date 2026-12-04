@@ -1114,6 +1114,72 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
   const today = todayStr();
   const shown = preview?.schedule ?? schedule;
 
+  // AI 的调整方案：放在对话最后，跟着对话一起滚动
+  const proposalCard = (
+    <>
+      {/* 改动预览 */}
+      {proposal && (
+        <View style={styles.proposal}>
+          <Text style={styles.cardTitle}>📝 调整方案（确认后才会生效）</Text>
+          {proposal.changes.map((c, i) => {
+            const a = proposal.actions[i];
+            const isTask = c.ok && (a.type === 'add_task' || a.type === 'update_task');
+            const base = a.type === 'update_task' ? taskById.get(a.taskId) : undefined;
+            const cost = isTask ? (a as { energyCost?: EnergyCost }).energyCost ?? base?.energyCost ?? 'medium' : undefined;
+            const est = isTask ? (a as { estimateMin?: number }).estimateMin ?? base?.estimateMin ?? 60 : undefined;
+            return (
+              <View key={i} style={styles.changeBlock}>
+                <TouchableOpacity style={styles.changeRow} onPress={() => toggle(i)} disabled={!c.ok}>
+                  <View style={[styles.checkbox, proposal.enabled[i] && styles.checkboxOn, !c.ok && styles.checkboxOff]}>
+                    {proposal.enabled[i] && <Text style={styles.checkMark}>✓</Text>}
+                  </View>
+                  <Text style={[styles.changeText, !c.ok && styles.changeSkipped]}>{c.summary}</Text>
+                </TouchableOpacity>
+                {isTask && proposal.enabled[i] && (
+                  <View style={styles.changeEdit}>
+                    <CostPicker value={cost} onChange={v => editAction(i, { energyCost: v })} />
+                    {a.type === 'update_task' && (
+                      <MinutesInput
+                        value={String(est ?? '')}
+                        onChange={v => v && editAction(i, { estimateMin: Number(v) })}
+                      />
+                    )}
+                  </View>
+                )}
+                {c.ok && proposal.enabled[i] && <ProposalEdit action={a as any} onPatch={p => editAction(i, p)} />}
+              </View>
+            );
+          })}
+          {preview && preview.schedule.unscheduled.length > 0 && (
+            <Text style={styles.warn}>
+              ⚠️ 截止前排不下：{preview.schedule.unscheduled.map(t => t.title).join('、')}
+            </Text>
+          )}
+          <Text style={styles.mutedSmall}>每一项的名字、哪天、几点、多久都可以直接改，拆开的步骤可以删掉或加一步；改完点别处就生效。也可以点「高 / 中 / 低」改耗能，下面的「今天 / 明天」会马上按新方案预览。也可以在上面继续跟我说，比如“写报告放到上午”。</Text>
+          <View style={styles.btnRow}>
+            <TouchableOpacity
+              style={[styles.primaryBtn, (saving || !preview?.count) && styles.btnDisabled]}
+              disabled={saving || !preview?.count}
+              onPress={confirm}
+            >
+              <Text style={styles.primaryText}>确认（{preview?.count ?? 0} 项）</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.secondaryBtn}
+              onPress={() => {
+                setProposal(null);
+                saveHistory(markPending(history, 'dismissed'));
+              }}
+              disabled={saving}
+            >
+              <Text style={styles.secondaryText}>不用了</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
+
+    </>
+  );
   const isAi = mode === 'ai';
   const openAiWith = (t: string) => openAi(t);
   // 「今天」页：今天的卡片；对话、方案、输入框都在「AI」页
@@ -1292,6 +1358,7 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
       {/* 对话 */}
       <ChatThread
         fill={isAi}
+        footer={proposal ? proposalCard : null}
         history={history}
         loading={loading}
         undoableId={undoableId}
@@ -1311,71 +1378,6 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
         onDelete={m => saveHistory(history.filter(x => !(x.at === m.at && x.role === m.role && x.content === m.content)))}
       />
 
-      {proposal ? (
-        <ScrollView style={styles.aiProposalScroll} keyboardShouldPersistTaps="handled">
-      {/* 改动预览 */}
-      {proposal && (
-        <View style={styles.proposal}>
-          <Text style={styles.cardTitle}>📝 调整方案（确认后才会生效）</Text>
-          {proposal.changes.map((c, i) => {
-            const a = proposal.actions[i];
-            const isTask = c.ok && (a.type === 'add_task' || a.type === 'update_task');
-            const base = a.type === 'update_task' ? taskById.get(a.taskId) : undefined;
-            const cost = isTask ? (a as { energyCost?: EnergyCost }).energyCost ?? base?.energyCost ?? 'medium' : undefined;
-            const est = isTask ? (a as { estimateMin?: number }).estimateMin ?? base?.estimateMin ?? 60 : undefined;
-            return (
-              <View key={i} style={styles.changeBlock}>
-                <TouchableOpacity style={styles.changeRow} onPress={() => toggle(i)} disabled={!c.ok}>
-                  <View style={[styles.checkbox, proposal.enabled[i] && styles.checkboxOn, !c.ok && styles.checkboxOff]}>
-                    {proposal.enabled[i] && <Text style={styles.checkMark}>✓</Text>}
-                  </View>
-                  <Text style={[styles.changeText, !c.ok && styles.changeSkipped]}>{c.summary}</Text>
-                </TouchableOpacity>
-                {isTask && proposal.enabled[i] && (
-                  <View style={styles.changeEdit}>
-                    <CostPicker value={cost} onChange={v => editAction(i, { energyCost: v })} />
-                    {a.type === 'update_task' && (
-                      <MinutesInput
-                        value={String(est ?? '')}
-                        onChange={v => v && editAction(i, { estimateMin: Number(v) })}
-                      />
-                    )}
-                  </View>
-                )}
-                {c.ok && proposal.enabled[i] && <ProposalEdit action={a as any} onPatch={p => editAction(i, p)} />}
-              </View>
-            );
-          })}
-          {preview && preview.schedule.unscheduled.length > 0 && (
-            <Text style={styles.warn}>
-              ⚠️ 截止前排不下：{preview.schedule.unscheduled.map(t => t.title).join('、')}
-            </Text>
-          )}
-          <Text style={styles.mutedSmall}>每一项的名字、哪天、几点、多久都可以直接改，拆开的步骤可以删掉或加一步；改完点别处就生效。也可以点「高 / 中 / 低」改耗能，下面的「今天 / 明天」会马上按新方案预览。也可以在上面继续跟我说，比如“写报告放到上午”。</Text>
-          <View style={styles.btnRow}>
-            <TouchableOpacity
-              style={[styles.primaryBtn, (saving || !preview?.count) && styles.btnDisabled]}
-              disabled={saving || !preview?.count}
-              onPress={confirm}
-            >
-              <Text style={styles.primaryText}>确认（{preview?.count ?? 0} 项）</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.secondaryBtn}
-              onPress={() => {
-                setProposal(null);
-                saveHistory(markPending(history, 'dismissed'));
-              }}
-              disabled={saving}
-            >
-              <Text style={styles.secondaryText}>不用了</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      )}
-
-        </ScrollView>
-      ) : null}
       {error ? (
         <View style={styles.errorBox}>
           <Text style={styles.errorText}>{error}</Text>
@@ -1424,7 +1426,7 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
             </TouchableOpacity>
           </View>
         )}
-        {!quote && !input.trim() && images.length === 0 && !loading && (
+        {!quote && !input.trim() && images.length === 0 && !loading && history.length === 0 && (
           <View style={styles.ideaRow}>
             <Text style={styles.ideaLabel}>也可以这样问：</Text>
             {IDEAS.map(q => (
@@ -1434,46 +1436,45 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
             ))}
           </View>
         )}
-        <TextInput
-          ref={inputRef}
-          style={styles.input}
-          value={input}
-          onChangeText={setInput}
-          placeholder={
-            docs.length
-              ? '说说要怎么用这份文档（比如：周三前学完，每天两段）；不填直接发送就按文档拆任务'
-              : images.length
-                ? '说说要怎么安排（可不填，直接发送就会按截图拆分并排程）'
-                : '比如：这周五前要交实验报告，大概要 4 个小时；也可以粘贴截图，或拖入 PDF / Word / PPT'
-          }
-          placeholderTextColor="#9AA4B2"
-          multiline
-          editable={!loading}
-          onKeyPress={(e: any) => {
-            if (e.nativeEvent.key === 'Enter' && !e.nativeEvent.shiftKey) {
-              e.preventDefault?.();
-              send();
+        <View style={styles.composeRow}>
+          <TouchableOpacity
+            style={styles.iconBtn}
+            disabled={loading || images.length >= MAX_IMAGES}
+            onPress={async () => addFiles(await pickImageFiles())}
+            accessibilityLabel="附图片"
+          >
+            <Text style={styles.iconBtnText}>🖼️</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.iconBtn}
+            disabled={loading || !!docBusy || docs.length >= MAX_DOCS}
+            onPress={async () => addDocs(await pickDocFiles())}
+            accessibilityLabel="附文档"
+          >
+            <Text style={styles.iconBtnText}>📄</Text>
+          </TouchableOpacity>
+          <TextInput
+            ref={inputRef}
+            style={styles.inputFlat}
+            value={input}
+            onChangeText={setInput}
+            placeholder={
+              docs.length
+                ? '说说要怎么用这份文档（比如：周三前学完，每天两段）；不填直接发送就按文档拆任务'
+                : images.length
+                  ? '说说要怎么安排（可不填，直接发送就会按截图拆分并排程）'
+                  : '跟 AI 说要做什么、做完了什么、想怎么调整…（可粘贴截图，或拖入 PDF / Word / PPT）'
             }
-          }}
-        />
-        <View style={styles.inputBar}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
-            <TouchableOpacity
-              style={styles.attachBtn}
-              disabled={loading || images.length >= MAX_IMAGES}
-              onPress={async () => addFiles(await pickImageFiles())}
-            >
-              <Text style={styles.attachText}>🖼️ 图片</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.attachBtn}
-              disabled={loading || !!docBusy || docs.length >= MAX_DOCS}
-              onPress={async () => addDocs(await pickDocFiles())}
-            >
-              <Text style={styles.attachText}>📄 文档</Text>
-            </TouchableOpacity>
-            <Text style={styles.hint}>Enter 发送 · Shift+Enter 换行 · 可粘贴截图、拖入图片或文档</Text>
-          </View>
+            placeholderTextColor="#9AA4B2"
+            multiline
+            editable={!loading}
+            onKeyPress={(e: any) => {
+              if (e.nativeEvent.key === 'Enter' && !e.nativeEvent.shiftKey) {
+                e.preventDefault?.();
+                send();
+              }
+            }}
+          />
           <TouchableOpacity
             style={[styles.sendBtn, ((!input.trim() && !images.length && !docs.length) || loading || !!docBusy) && styles.btnDisabled]}
             disabled={(!input.trim() && !images.length && !docs.length) || loading || !!docBusy}
@@ -1481,6 +1482,9 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
           >
             {loading ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.sendText}>发送</Text>}
           </TouchableOpacity>
+        </View>
+        <View style={styles.composeFoot}>
+          <Text style={styles.hint}>Enter 发送 · Shift+Enter 换行 · 🖼️ 图片 · 📄 文档（也可以直接拖进来）</Text>
         </View>
         <PhraseCard
           onPick={text => {
@@ -1495,6 +1499,11 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
 }
 
 const styles = StyleSheet.create({
+  composeRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
+  inputFlat: { flex: 1, minHeight: 40, maxHeight: 140, fontSize: 15, color: '#1a1a2e', textAlignVertical: 'top', paddingVertical: 9, paddingHorizontal: 10, borderRadius: 10, backgroundColor: 'rgba(255,255,255,0.6)', borderWidth: 1, borderColor: '#E0E6EF' },
+  iconBtn: { width: 36, height: 40, borderRadius: 10, backgroundColor: '#EEF1F5', alignItems: 'center', justifyContent: 'center' },
+  iconBtnText: { fontSize: 17 },
+  composeFoot: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 },
   aiPage: { flex: 1, minHeight: 0 },
   aiHeader: { marginBottom: 6 },
   aiTitle: { fontSize: 17, fontWeight: '700', color: '#263238', marginBottom: 2 },
@@ -1525,9 +1534,8 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     borderColor: '#D6E0EE',
-    padding: 14,
-    marginBottom: 14,
-    maxWidth: 820,
+    padding: 10,
+    marginBottom: 4,
   },
   input: { minHeight: 64, fontSize: 16, color: '#1a1a2e', textAlignVertical: 'top' },
   inputBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 8 },
