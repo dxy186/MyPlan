@@ -82,6 +82,7 @@ export default function ChatThread({
   onUndo,
   onOption,
   fill,
+  footer,
 }: {
   history: ChatMsg[];
   loading: boolean;
@@ -91,6 +92,8 @@ export default function ChatThread({
   onOption?: (text: string) => void;
   /** AI 页：对话占满剩下的高度 */
   fill?: boolean;
+  /** 放在对话最后、跟着一起滚动的内容（AI 的调整方案） */
+  footer?: React.ReactNode;
   onQuote: (m: ChatMsg) => void;
   onDiary: (m: ChatMsg) => Promise<string>;
   onClear: () => void;
@@ -129,7 +132,7 @@ export default function ChatThread({
     if (query) return;
     const t = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: false }), 30);
     return () => clearTimeout(t);
-  }, [lastAt, loading, query]);
+  }, [lastAt, loading, query, !!footer]);
 
   useEffect(() => {
     if (!toast) return;
@@ -137,7 +140,7 @@ export default function ChatThread({
     return () => clearTimeout(t);
   }, [toast]);
 
-  if (history.length === 0 && !loading) return null;
+  if (history.length === 0 && !loading && !footer) return null;
 
   const openMenu = (e: { clientX: number; clientY: number; preventDefault?: () => void }, m: ChatMsg) => {
     e.preventDefault?.();
@@ -249,6 +252,7 @@ export default function ChatThread({
           );
         })}
         {loading && <Text style={styles.muted}>正在结合你的任务进度思考…</Text>}
+        {footer && !query ? <View style={{ marginTop: 6 }}>{footer}</View> : null}
       </ScrollView>
 
       {!!toast && <Text style={styles.toast}>{toast}</Text>}
