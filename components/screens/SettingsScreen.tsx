@@ -154,6 +154,7 @@ function AiSettingsPanel() {
   const [key, setKey] = useState('');
   const [model, setModel] = useState('');
   const [visionModel, setVisionModel] = useState('');
+  const [planModel, setPlanModel] = useState('');
   const [show, setShow] = useState(false);
   const [msg, setMsg] = useState('');
   const [testing, setTesting] = useState(false);
@@ -169,6 +170,7 @@ function AiSettingsPanel() {
     setKey(p.apiKey);
     setModel(p.model);
     setVisionModel(p.visionModel);
+    setPlanModel(p.planModel ?? '');
     setModels(null);
     setModelFilter('');
   };
@@ -181,7 +183,13 @@ function AiSettingsPanel() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const profileNow = () => ({ apiUrl: apiUrl.trim() || prov.apiUrl, apiKey: key.trim(), model: model.trim() || prov.model, visionModel: visionModel.trim() || prov.visionModel || model.trim() });
+  const profileNow = () => ({
+    apiUrl: apiUrl.trim() || prov.apiUrl,
+    apiKey: key.trim(),
+    model: model.trim() || prov.model,
+    visionModel: visionModel.trim() || prov.visionModel || model.trim(),
+    planModel: planModel.trim(),
+  });
   const save = async () => {
     if (pid === 'custom' && !apiUrl.trim()) {
       setMsg('❌ 自定义要填接口地址');
@@ -276,11 +284,19 @@ function AiSettingsPanel() {
             </TouchableOpacity>
           ) : null}
         </Field>
-        <Field label="模型" hint="DeepSeek 想要排程更准：填 deepseek-reasoner（推理模型，先想清楚再答，每次多等 20–60 秒）；日常快速聊天用 deepseek-chat">
+        <Field label="模型" hint="平常聊天用的模型（DeepSeek 用 deepseek-chat 就好）；想让排程更准，在下面「排程模型」填推理模型">
           <TextInput style={[styles.input, { width: 260 }]} value={model} onChangeText={setModel} placeholder={prov.model || '模型名'} placeholderTextColor="#aaa" autoCapitalize="none" />
           <TouchableOpacity onPress={() => { setPickFor('model'); fetchModels(); }}>
             <Text style={styles.link}>获取模型列表</Text>
           </TouchableOpacity>
+        </Field>
+        <Field label="排程模型" hint="可选：排程、拆任务、读文档时改用这个（更准但更慢），闲聊还用上面的。DeepSeek 推荐填 deepseek-reasoner；空着 = 都用上面那个">
+          <TextInput style={[styles.input, { width: 260 }]} value={planModel} onChangeText={setPlanModel} placeholder={pid === 'deepseek' ? '比如 deepseek-reasoner' : '可空'} placeholderTextColor="#aaa" autoCapitalize="none" />
+          {pid === 'deepseek' && !planModel ? (
+            <TouchableOpacity onPress={() => setPlanModel('deepseek-reasoner')}>
+              <Text style={styles.link}>用 deepseek-reasoner</Text>
+            </TouchableOpacity>
+          ) : null}
         </Field>
         <Field label="看图模型" hint="给 AI 发截图时用，要选支持图片输入的模型">
           <TextInput style={[styles.input, { width: 260 }]} value={visionModel} onChangeText={setVisionModel} placeholder={prov.visionModel || '可以和上面一样'} placeholderTextColor="#aaa" autoCapitalize="none" />

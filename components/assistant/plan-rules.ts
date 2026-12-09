@@ -186,7 +186,7 @@ export function parseTimeInput(v: string): string | null {
 }
 
 /** 用户这句话有没有要求拆分 */
-export const ASKED_SPLIT = /拆|分步|细化|分解|步骤|分成.{0,4}(步|段|部分)|切成/;
+export const ASKED_SPLIT = /拆|分步|细化|分解|步骤|分成.{0,4}(步|段|部分)|切成|规划|安排|排一下|排程|帮我排|计划/;
 
 /**
  * 用户没要求拆，AI 却用了 split_task：新任务改回一个 add_task（总时长 = 各步相加，从第一步那天开始）；

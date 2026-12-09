@@ -64,7 +64,7 @@ import {
   reasonSummary,
 } from './followup';
 import { confirmAsync } from '@/components/ui/confirm';
-import { recordProgressLogs, todayFreeSlots } from './plan-store';
+import { recordProgressLogs, scheduleSummary, stripUnaskedTimes, todayFreeSlots } from './plan-store';
 import { HISTORY_APPENDED_EVENT } from './briefing';
 import { DOC_PROMPT, DocAttach, MAX_DOCS, docBlock, docLabel, isDocFile, pickDocFiles, readDoc } from './doc-attach';
 import { allowedRestDays, moveOffRestDays, planViolations, stepOrderViolations, unsplitUnlessAsked } from './plan-rules';
@@ -341,6 +341,16 @@ function isHollow(r: { reply: string; actions: unknown[] }): boolean {
 }
 
 /** AI 回的 JSON 字段名不一定规范：reply / message / response…、actions / operations…，甚至直接是一个数组或单个操作 */
+/** AI 整理出来的「我理解成」：一行条件 */
+function understoodOf(r: unknown): string {
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return '';
+  const u = (r as Record<string, unknown>).understood;
+  return typeof u === 'string' ? u.trim().replace(/\s+/g, ' ').slice(0, 160) : '';
+}
+
+/** 这句话像不像要排程 / 拆任务（用排程模型），还是普通聊天（用快的模型） */
+const PLAN_RE = /排|安排|计划|规划|拆|日程|今天|明天|后天|周[一二三四五六日天末]|几点|做完|没做|推迟|顺延|提前|截止|ddl|DDL|任务|作业|考试|复习|pre|报告|论文|加个|删掉|挪|改到/;
+
 /** AI 追问时给的可点选项（「问一个关键问题」） */
 function askOptionsOf(r: unknown): string[] {
   if (!r || typeof r !== 'object' || Array.isArray(r)) return [];
@@ -726,7 +736,12 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
             }
           : { role: 'user', content: text + docNote + quoteNote + pendingNote + rulesNote },
       ];
-      const aiOpts = pics.length ? visionOpts(cfg.visionModel) : undefined;
+      // 看图用看图模型；排程 / 拆任务 / 读文档用「排程模型」（比如 deepseek-reasoner，设置里可选）；闲聊用平常的模型
+      const aiOpts = pics.length
+        ? visionOpts(cfg.visionModel)
+        : cfg.planModel && (ds.length || PLAN_RE.test(text + quoteNote))
+          ? { model: cfg.planModel }
+          : undefined;
       let result = norm(await callChatJSON<unknown>(msgs, aiOpts));
       // 回了个空的、或者只回「好的 / 收到」却什么都没做（多半是没听懂）：让它认真理解后再答一次
       const userJustAcks = ACK_RE.test(text.trim());
@@ -821,7 +836,9 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
       }
       // 用户没说要拆，AI 却拆成了子任务：合回一个任务
       const unsplit = unsplitUnlessAsked(result.actions as any[], text + quoteNote);
-      result = { ...result, actions: unsplit.actions as AssistantAction[] };
+      // 他没说几点，就不用 AI 编的几点：交给排程程序算
+      const noTimes = stripUnaskedTimes(unsplit.actions as AssistantAction[], text + quoteNote);
+      result = { ...result, actions: noTimes.actions };
       const fresh2 = result.actions.map(a =>
         // 保险：AI 把 DDL / 作业 / 考试这类记成了重要事件 → 改回 DDL 任务
         a.type === 'add_event' && DDL_LIKE.test(String((a as any).title || ''))
@@ -938,6 +955,16 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
         ]);
         setProposal(null);
         return;
+      }
+      // 「我理解成」放在最前面，理解错了一眼能看出来
+      const und = understoodOf(lastParsed);
+      if (und && (actions.length || askOptionsOf(lastParsed).length)) reply = `🧭 **我理解成**：${und}\n\n${reply}`;
+      // 具体几点由排程程序算好，接在后面给他看（AI 自己不编时间）
+      if (actions.length) {
+        try {
+          const sum = scheduleSummary(fresh, applyActions(fresh, actions).next, actions);
+          if (sum) reply += `\n\n${sum}`;
+        } catch {}
       }
       if (carried.length && fresh2.length) reply += `\n（这是改好的最新一版，替换了上一个还没应用的方案。）`;
       // AI 自己写了这句就不再重复加
