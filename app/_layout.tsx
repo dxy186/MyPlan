@@ -71,6 +71,11 @@ const NAVS = [
 
 export default function RootLayout() {
   const [activeKey, setActiveKey] = useState('calendar');
+  // 第一次打开 AI 页以后就一直挂着
+  const [aiMounted, setAiMounted] = useState(false);
+  useEffect(() => {
+    if (activeKey === 'ai') setAiMounted(true);
+  }, [activeKey]);
   const { width } = useWindowDimensions();
   const [ap, setAp] = useState<Appearance>(readAppearanceSync);
   const [wallpaper, setWallpaper] = useState<string | null>(readWallpaperSync);
@@ -353,9 +358,19 @@ export default function RootLayout() {
         })}
       </View>
       <View nativeID="myplan-content" style={[styles.content, { backgroundColor: contentBg }, width < 700 && { padding: 16 }, activeKey === 'calendar' && width >= 700 && { paddingHorizontal: 12, paddingBottom: 8 }, activeKey === 'ai' && { paddingBottom: 12, paddingTop: 16 }]}>
-        <ErrorBoundary key={activeKey} name={activeKey}>
-          {renderPage()}
-        </ErrorBoundary>
+        {activeKey !== 'ai' ? (
+          <ErrorBoundary key={activeKey} name={activeKey}>
+            {renderPage()}
+          </ErrorBoundary>
+        ) : null}
+        {/* AI 页一直挂着、只是藏起来：切走时 AI 继续想，输入框的字、附件、方案都还在 */}
+        {aiMounted ? (
+          <View style={{ flex: 1, display: activeKey === 'ai' ? 'flex' : 'none' }}>
+            <ErrorBoundary name="ai">
+              <AssistantScreen mode="ai" visible={activeKey === 'ai'} />
+            </ErrorBoundary>
+          </View>
+        ) : null}
       </View>
     </View>
   );
