@@ -42,7 +42,7 @@ import { DDL_LIKE, addEvent, eventsOn, loadEvents, looksYearly, saveEvents } fro
 import { AttachedImage, IMAGE_PROMPT, visionOpts, MAX_IMAGES, fileToImage, imagesFromClipboardFallback, imagesFromTransfer, pickImageFiles } from './image-attach';
 import { PriDot } from '@/components/data/priority';
 import WeeklyCard from './WeeklyCard';
-import { EnergyQuick, EveningCard, MissedCard, MorningCard, NowNextCard } from './FollowUp';
+import { EnergyQuick, EveningCard, MorningCard, NowNextCard } from './FollowUp';
 import { ASK_AI_EVENT, askAi, openAi, takePendingAsk, takePendingPrefill } from './ask-bridge';
 import { DATA_CHANGED_EVENT, openBreakdown } from './breakdown';
 import { parseDdlLine } from '@/components/data/quick-parse';
@@ -52,17 +52,7 @@ import { startTaskTimer } from './gap';
 import HabitsCard from './HabitsCard';
 import PhraseCard from './PhraseCard';
 import { appendBlockLog, buildInsights, habitsForAi, loadBlockLog } from './habits';
-import {
-  MissedBlock,
-  SCHEDULE_STALE_EVENT,
-  endedBlocks,
-  filterUnseenMissed,
-  findMissed,
-  loadReviews,
-  markMissedSeen,
-  matchMoved,
-  reasonSummary,
-} from './followup';
+import { SCHEDULE_STALE_EVENT, endedBlocks, loadReviews, reasonSummary } from './followup';
 import { confirmAsync } from '@/components/ui/confirm';
 import { recordProgressLogs, scheduleSummary, stripUnaskedTimes, todayFreeSlots } from './plan-store';
 import { HISTORY_APPENDED_EVENT } from './briefing';
@@ -518,7 +508,6 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
     };
   }, [addFiles, addDocs]);
 
-  const [missed, setMissed] = useState<MissedBlock[]>([]);
 
   const reload = useCallback(async () => {
     const old = await loadJSON<ScheduleResult | null>(KEYS.schedule, null);
@@ -529,11 +518,7 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
     // 自动补排：错过的任务块已经被重新排进后面的空档，告诉用户挪到了哪里
     // 习惯档案：记下每个已结束的任务块有没有按时开始
     await appendBlockLog(endedBlocks(old, s));
-    const unseen = await filterUnseenMissed(findMissed(old, s, new Date(), (await loadJSON<{ taskId?: string } | null>('@myplan__gap_timer', null))?.taskId));
-    if (unseen.length) {
-      setMissed(prev => [...prev, ...matchMoved(unseen, sch)]);
-      await markMissedSeen(unseen.map(m => m.id));
-    }
+    // 错过 / 顺延 / 赶不上截止的提醒统一由 CarryAlertHost 弹窗（在哪个页面都能看到）
   }, []);
 
   // 有任务块刚结束（后台提醒服务发出的信号）或别处改了数据（比如拆解）：刷新
@@ -1241,7 +1226,6 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
           onNote={appendNote}
         />
       )}
-      <MissedCard missed={missed} onClose={() => setMissed([])} />
       {state && <WeeklyCard state={state} />}
       {state && (
         <EveningCard
