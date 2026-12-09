@@ -4,6 +4,7 @@ import BriefingHost from '../components/assistant/BriefingHost';
 import DeleteUndoHost from '../components/assistant/DeleteUndoHost';
 import ActualTimeHost from '../components/assistant/ActualTimeHost';
 import ClassifyHost from '../components/assistant/ClassifyHost';
+import CarryAlertHost from '../components/assistant/CarryAlertHost';
 import React, { useEffect, useMemo, useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 
@@ -312,6 +313,7 @@ export default function RootLayout() {
       <DeleteUndoHost />
       <ActualTimeHost />
       <ClassifyHost />
+      <CarryAlertHost />
       <BreakdownHost />
       <CelebrationHost />
       <ConfirmHost />

@@ -307,7 +307,8 @@ export function markCarried(state: PlanState, prev: ScheduleResult | null, today
   const past = new Set(prev.items.filter(i => i.type === 'task' && i.taskId && i.date < today).map(i => i.taskId as string));
   let n = 0;
   for (const r of allTasks(state.goals)) {
-    if (r.task.done || r.task.split || r.task.carriedAt || !past.has(r.task.id)) continue;
+    // 每顺延一天就更新成那天（连着几天没做的，每天都算「今天顺延过来的」）
+    if (r.task.done || r.task.split || (r.task.carriedAt && r.task.carriedAt >= today) || !past.has(r.task.id)) continue;
     r.task.carriedAt = today;
     n++;
   }
