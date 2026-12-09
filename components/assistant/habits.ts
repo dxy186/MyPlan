@@ -14,28 +14,18 @@ import {
   TimeLog,
   loadJSON,
   saveJSON,
-  speedFactor,
-  speedSamples,
   weekdayOf,
 } from '@/app/utils/planning';
+import { TaskKind, buildModel, kindOf } from '@/app/utils/estimate-model';
 
 // ---------------------------------------------------------------------------
 // 任务类型
 // ---------------------------------------------------------------------------
-export type TaskCategory = '写作' | '编程' | '复习背诵' | '阅读' | '作业练习' | '整理杂事' | '其他';
+export type TaskCategory = TaskKind;
 
-const CATEGORY_RULES: [TaskCategory, RegExp][] = [
-  ['编程', /代码|编程|程序|debug|调试|开发|实现|bug|接口|脚本|部署/i],
-  ['写作', /写|报告|论文|作文|文章|初稿|改稿|润色|总结|大纲|PPT|ppt|演讲稿/],
-  ['复习背诵', /复习|背|记忆|单词|默写|考前|错题/],
-  ['阅读', /读|阅读|文献|看书|看论文|看课|网课|听课|预习/],
-  ['作业练习', /作业|习题|练习|刷题|题目|做题|实验/],
-  ['整理杂事', /整理|收拾|回复|邮件|消息|买|取|交|打印|报名|缴费|洗|打扫/],
-];
-
-export function categoryOf(title: string): TaskCategory {
-  for (const [cat, re] of CATEGORY_RULES) if (re.test(title)) return cat;
-  return '其他';
+/** 任务类型：任务自己设的 → 按标题猜 */
+export function categoryOf(title: string, kind?: string): TaskCategory {
+  return kindOf({ title, kind });
 }
 
 function flatTasks(goals: Goal[]): PlanTask[] {
@@ -44,32 +34,13 @@ function flatTasks(goals: Goal[]): PlanTask[] {
 
 export type CategoryStat = { category: TaskCategory; factor: number; samples: number };
 
-/** 各类任务的速率（实际 ÷ 原始预估的中位数），样本少于 minSamples 的不算 */
+/** 各类任务的速率（时长模型里每类的一般倍数），样本少于 minSamples 的不算 */
 export function categoryFactors(logs: TimeLog[], goals: Goal[], minSamples = 3): CategoryStat[] {
-  const tasks = flatTasks(goals);
-  const byCat = new Map<TaskCategory, PlanTask[]>();
-  for (const t of tasks) {
-    const c = categoryOf(t.title);
-    byCat.set(c, [...(byCat.get(c) ?? []), t]);
-  }
-  const out: CategoryStat[] = [];
-  for (const [category, ts] of byCat) {
-    const ids = new Set(ts.map(t => t.id));
-    const catLogs = logs.filter(l => l.taskId && ids.has(l.taskId));
-    const samples = speedSamples(catLogs, ts).length;
-    if (samples >= minSamples) out.push({ category, factor: speedFactor(catLogs, ts, 1), samples });
-  }
-  return out.sort((a, b) => b.factor - a.factor);
-}
-
-/**
- * 某个任务相对于整体速率要再乘的系数。
- * 排程整体已经乘了全局速率，这里只补「这一类比平均更慢 / 更快」的那部分，并限制在 0.6–1.8 倍。
- */
-export function categoryRatio(task: PlanTask, stats: CategoryStat[], globalFactor: number): number {
-  const s = stats.find(x => x.category === categoryOf(task.title));
-  if (!s || globalFactor <= 0) return 1;
-  return Math.min(1.8, Math.max(0.6, s.factor / globalFactor));
+  const m = buildModel(flatTasks(goals), logs);
+  return m.kinds
+    .filter(k => k.n >= minSamples)
+    .map(k => ({ category: k.kind, factor: k.p50, samples: k.n }))
+    .sort((a, b) => b.factor - a.factor);
 }
 
 // ---------------------------------------------------------------------------
@@ -176,8 +147,9 @@ export function buildInsights(
   reasonLine = ''
 ): HabitInsight[] {
   const out: HabitInsight[] = [];
-  const g = speedFactor(logs, flatTasks(goals));
-  const samples = speedSamples(logs, flatTasks(goals)).length;
+  const mdl = buildModel(flatTasks(goals), logs);
+  const g = mdl.global;
+  const samples = mdl.n;
   if (samples >= 3) {
     out.push({
       icon: '⏱',

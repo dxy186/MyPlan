@@ -15,34 +15,10 @@ export type TaskWithGroup = { task: PlanTask; group: string };
 
 export function learnedPatterns(tasks: TaskWithGroup[], logs: TimeLog[], energy: EnergyLog[]): string[] {
   const out: string[] = [];
-  const spent = new Map<string, number>();
-  for (const l of logs) if (l.taskId) spent.set(l.taskId, (spent.get(l.taskId) ?? 0) + (l.minutes || 0));
 
-  // 1) 各类任务的实际速度：做完的按「实际用时 ÷ 最初预估」，没做完但记过进展的按「改后预估 ÷ 最初预估」
-  const byGroup = new Map<string, { ratios: number[]; eg: string[] }>();
-  for (const { task: t, group } of tasks) {
-    if (t.split) continue;
-    const orig = t.originalEstimateMin ?? t.estimateMin;
-    if (!orig || orig < 10) continue;
-    let ratio: number | null = null;
-    const s = spent.get(t.id) ?? 0;
-    if (t.done && s >= 10) ratio = s / orig;
-    else if (!t.done && t.progressNote && t.originalEstimateMin && t.estimateMin !== t.originalEstimateMin) ratio = t.estimateMin / t.originalEstimateMin;
-    if (ratio === null || !isFinite(ratio)) continue;
-    const key = t.tag ? `#${t.tag}` : group;
-    const g = byGroup.get(key) ?? { ratios: [], eg: [] };
-    g.ratios.push(Math.min(5, Math.max(0.2, ratio)));
-    if (g.eg.length < 2) g.eg.push(t.title);
-    byGroup.set(key, g);
-  }
-  for (const [key, g] of byGroup) {
-    if (g.ratios.length < 2) continue;
-    const a = avg(g.ratios);
-    if (Math.abs(a - 1) < 0.2) continue;
-    out.push(
-      `「${key}」类任务实际用时约是预估的 ${r1(a)} 倍（${g.ratios.length} 个样本，如「${g.eg.join('」「')}」）——排同类任务时预估直接乘上这个数`
-    );
-  }
+  // 各类任务的实际速度改由时长模型（app/utils/estimate-model.ts）统一给出
+  void tasks;
+  void logs;
 
   // 2) 星期几 × 时段：做完一段后的疲劳
   const cell = new Map<string, number[]>();

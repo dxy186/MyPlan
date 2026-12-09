@@ -5,6 +5,7 @@
  * 3. 按共用的作息设置，从「现在」开始重新排程
  */
 import { learnedPatterns } from './patterns';
+import { EstTask, buildModel, guessKind, isKind, modelForAi, predictTask } from '@/app/utils/estimate-model';
 import { forecastToday } from './energy-model';
 import { setMany } from '@/components/storage-batch';
 
@@ -35,7 +36,7 @@ import {
 } from '@/app/utils/planning';
 import { ScheduleResult, generateSchedule } from '@/app/utils/scheduler';
 
-import { MEMORIES_KEY, Memory, categoryFactors, categoryRatio, loadMemories } from './habits';
+import { MEMORIES_KEY, Memory, loadMemories } from './habits';
 
 import { DAILY_GOAL_ID, dailyGoal, ensureMigrated } from '@/components/data/migrate';
 import { ScheduleSettings, loadScheduleSettings, toScheduleOptions } from '@/components/data/settings';
@@ -158,7 +159,12 @@ function nowMinuteRounded(d = new Date()) {
 export function effectiveSpeed(state: Pick<PlanState, 'timeLogs' | 'goals' | 'settings'>): number {
   const o = state.settings?.speedOverride;
   if (typeof o === 'number' && o > 0) return o;
-  return speedFactor(state.timeLogs, allTasks(state.goals).map(r => r.task));
+  return estimateModelOf(state).global;
+}
+
+/** 时长模型（按你做完的任务算：各类型倍数、你 / AI 估的偏差、每页 / 每题用时、波动） */
+export function estimateModelOf(state: Pick<PlanState, 'timeLogs' | 'goals'>, now = new Date()) {
+  return buildModel(allTasks(state.goals).map(r => r.task as EstTask), state.timeLogs, now);
 }
 
 /** 低于这个分算「精力偏低」，高于 HIGH 算「状态很好」 */
@@ -230,13 +236,13 @@ export function highCapToday(state: Pick<PlanState, 'energyLogs' | 'settings'>, 
 /** 正在计时的任务（排程时把它钉在开始计时的那一刻，不当成「错过了」往后顺延） */
 export type RunningInfo = { taskId: string; startAt: string };
 
-export function replan(state: PlanState, now = new Date(), running?: RunningInfo | null): ScheduleResult {
+export function replan(state: PlanState, now = new Date(), running?: RunningInfo | null, quantile: 'p50' | 'p80' = 'p50'): ScheduleResult {
   const deferIds = new Set(lowEnergyDeferrals(state, now).map(t => t.id));
   const tomorrowStr = addDays(toDateStr(now), 1);
   const spent = spentByTask(state.timeLogs);
-  const sf = effectiveSpeed(state);
-  // 习惯档案：某类任务比平均更容易低估 / 高估时，单独再校准一下（手动设了系数就完全按手动的来）
-  const cats = state.settings?.speedOverride ? [] : categoryFactors(state.timeLogs, state.goals);
+  // 时长模型：每个任务按类型、谁估的、单位速度校准成「一般要多久」（P50）；检查截止风险时用「不顺的话」（P80）
+  const model = estimateModelOf(state, now);
+  const override = state.settings?.speedOverride;
   const quadById = new Map(allTasks(state.goals).map(r => [r.task.id, r.task.quadrant]));
   const dueById = new Map(allTasks(state.goals).map(r => [r.task.id, r.task.due]));
   const taskById = new Map(allTasks(state.goals).map(r => [r.task.id, r.task]));
@@ -268,16 +274,14 @@ export function replan(state: PlanState, now = new Date(), running?: RunningInfo
         ? { notBefore: todayStr(), startMin: minuteOfIso(running.startAt), running: true }
         : {}),
       // 已经做过一部分的任务，只排剩下的（至少留 15 分钟收尾）
-      estimateMin: Math.max(
-        15,
-        Math.round((r.task.estimateMin - (spent.get(r.task.id) ?? 0)) * (r.task.exact ? 1 : categoryRatio(r.task, cats, sf)))
-      ),
+      estimateMin: Math.max(15, predictTask(r.task as EstTask, model, override)[quantile] - (spent.get(r.task.id) ?? 0)),
     }));
   return generateSchedule(pending, state.energyLogs, state.fixed, {
     ...toScheduleOptions(state.settings),
     startDate: todayStr(),
     notBeforeMin: nowMinuteRounded(now),
-    speedFactor: sf,
+    // 上面已经按模型校准过了，排程器不再乘
+    speedFactor: 1,
     todayEnergy: energyNow(state.energyLogs, now)?.score,
     highCapToday: highCapToday(state, now),
     dayOrder: state.dayOrder,
@@ -330,6 +334,10 @@ export type AssistantAction =
       note?: string;
       /** 时长是用户亲口说的 / 按他说的速度算的：排程不再按速率系数缩放 */
       exact?: boolean;
+      /** 任务类型 */
+      kind?: string;
+      /** 预估是谁给的（AI 的方案由界面标成 ai） */
+      by?: 'ai' | 'me';
     }
   | {
       type: 'update_task';
@@ -343,6 +351,8 @@ export type AssistantAction =
       window?: TaskWindow | null;
       tag?: string | null;
       quadrant?: Quadrant | null;
+      kind?: string;
+      by?: 'ai' | 'me';
     }
   | {
       type: 'split_task';
@@ -356,9 +366,11 @@ export type AssistantAction =
       tag?: string;
       quadrant?: Quadrant;
       goal?: string;
-      steps: { title: string; estimateMin?: number; energyCost?: EnergyCost; date?: string; startTime?: string; note?: string }[];
+      steps: { title: string; estimateMin?: number; energyCost?: EnergyCost; date?: string; startTime?: string; note?: string; kind?: string }[];
       /** 时长是用户亲口说的 / 按他说的速度算的 */
       exact?: boolean;
+      kind?: string;
+      by?: 'ai' | 'me';
     }
   | { type: 'add_diary'; text: string; date?: string }
   | { type: 'add_event'; title: string; date: string; yearly?: boolean; time?: string }
@@ -387,6 +399,8 @@ export type AssistantAction =
       startTime?: string;
       /** 插在哪一步前面（同一个父任务下已有子任务的 id）；不填 = 加在最后 */
       beforeId?: string;
+      kind?: string;
+      by?: 'ai' | 'me';
     }
   | {
       type: 'add_fixed_event';
@@ -422,6 +436,7 @@ export type SplitStep = {
   note?: string;
   /** 这一步几点开始（分钟）：细化已经排好的时间段时用，填了就钉在那天那个时间 */
   startMin?: number;
+  kind?: string;
 };
 
 /**
@@ -456,6 +471,8 @@ export function splitTaskInGoals(goals: Goal[], taskId: string, steps: SplitStep
       note: st.note || undefined,
       createdAt: now,
       parentId: original.id,
+      // 步骤没单独给类型：先看步骤标题能不能猜出来，猜不出就跟父任务
+      kind: isKind(st.kind) ? st.kind : guessKind(st.title) !== '其他' ? guessKind(st.title) : original.kind ?? (guessKind(original.title) !== '其他' ? guessKind(original.title) : undefined),
     };
     // 指定了几点做的步骤：钉在那天那个时间（细化之前排好的时间段）
     if (st.startMin !== undefined) {
@@ -503,6 +520,7 @@ export function cleanSteps(raw: unknown): SplitStep[] {
         date: d && d >= today ? d : today,
         note: x.note ? String(x.note) : undefined,
         startMin: x.startTime ? parseHM(String(x.startTime)) : undefined,
+        kind: isKind(x.kind) ? x.kind : undefined,
       };
     });
   for (let k = 1; k < out.length; k++) if (out[k].date < out[k - 1].date) out[k].date = out[k - 1].date;
@@ -635,6 +653,8 @@ export function applyActions(
             done: false,
             createdAt: new Date().toISOString(),
             ...(a.exact ? { exact: true } : {}),
+            ...(isKind(a.kind) ? { kind: a.kind } : {}),
+            ...(a.by === 'ai' && !a.exact ? { estimateBy: 'ai' as const } : {}),
           };
           goal.milestones[0].tasks.push(task);
           changes.push({ action: a, ok: true, summary: `➕ 新增「${title}」（${describeTask(task)}）→ ${goal.title}${clashNote(next.fixed, task)}${similarNote(next.goals, task.id, title)}` });
@@ -648,10 +668,18 @@ export function applyActions(
           if (a.title && String(a.title).trim()) t.title = String(a.title).trim();
           const est = validMin(a.estimateMin);
           if (est && est !== t.estimateMin) {
-            // 第一次追加时间时记下原始预估，速率系数要用它
-            if (t.originalEstimateMin === undefined) t.originalEstimateMin = t.estimateMin;
+            if (!(spentByTask(next.timeLogs).get(t.id) ?? 0)) {
+              // 还没开始做就改预估：是重新估了一次，不是超时，新预估算「最初预估」
+              delete t.originalEstimateMin;
+              if (a.by === 'ai') t.estimateBy = 'ai';
+              else delete t.estimateBy;
+            } else if (t.originalEstimateMin === undefined) {
+              // 做到一半追加时间：记下原始预估，速率要用它
+              t.originalEstimateMin = t.estimateMin;
+            }
             t.estimateMin = est;
           }
+          if (a.kind !== undefined) t.kind = isKind(a.kind) ? a.kind : undefined;
           if (a.energyCost && COSTS.includes(a.energyCost)) t.energyCost = a.energyCost;
           if (a.due !== undefined) t.due = a.due === null ? undefined : safeDate(a.due) ?? t.due;
           if (a.notBefore !== undefined) t.notBefore = a.notBefore === null ? undefined : safeDate(a.notBefore);
@@ -693,9 +721,11 @@ export function applyActions(
               deps: [],
               done: false,
               createdAt: new Date().toISOString(),
+              ...(isKind(a.kind) ? { kind: a.kind } : {}),
             });
           }
           const parent = find(id)!.task;
+          if (a.taskId && isKind(a.kind)) parent.kind = a.kind;
           // 拆已有任务时也可以顺便设开始日期（「12/8 开始做」）
           if (a.taskId && safeDate(a.notBefore)) {
             parent.notBefore = safeDate(a.notBefore);
@@ -704,6 +734,7 @@ export function applyActions(
           // AI 在对话里给的方案：每一步按它说的那天做（不早于那天），几点也写了就钉在那个时间
           const kids = splitTaskInGoals(next.goals, id, steps, { keepDates: true });
           if (a.exact) for (const k of kids) k.exact = true;
+          else if (a.by === 'ai') for (const k of kids) k.estimateBy = 'ai';
           changes.push({
             action: a,
             ok: true,
@@ -837,6 +868,8 @@ export function applyActions(
             }
           }
           if (date) child.notBefore = date;
+          child.kind = isKind(a.kind) ? a.kind : guessKind(title) !== '其他' ? guessKind(title) : parent.kind ?? (guessKind(parent.title) !== '其他' ? guessKind(parent.title) : undefined);
+          if (a.by === 'ai') child.estimateBy = 'ai';
           if (sm !== undefined && child.notBefore) child.startMin = sm;
           else if (date) delete child.startMin;
           changes.push({
@@ -1003,6 +1036,7 @@ export function syncParentTasks(goals: Goal[]) {
 /** 只保存数据，不重新排程 */
 export async function saveState(state: PlanState): Promise<void> {
   syncParentTasks(state.goals);
+  const askActual = actualQuestions(state);
   await setMany([
     [KEYS.goals, JSON.stringify(state.goals)],
     [KEYS.fixedEvents, JSON.stringify(state.fixed)],
@@ -1013,6 +1047,7 @@ export async function saveState(state: PlanState): Promise<void> {
   // 任何地方改了任务（勾完成、AI 调整、复盘…）都通知日历刷新，做完的马上划掉
   if (typeof window !== 'undefined' && window.dispatchEvent) {
     setTimeout(() => window.dispatchEvent(new Event('myplan:data-changed')), 0);
+    if (askActual.length) setTimeout(() => window.dispatchEvent(new CustomEvent(ASK_ACTUAL_EVENT, { detail: askActual })), 400);
   }
 }
 
@@ -1174,8 +1209,11 @@ export function buildContext(
   const spent = spentByTask(state.timeLogs);
   const lines: string[] = [];
   lines.push(`现在：${today} ${WEEKDAY_CN[weekdayOf(today)]} ${minutesToHM(nowMin)}`);
-  const sf = effectiveSpeed(state);
-  lines.push(`速率系数：${sf}（实际耗时 ≈ 预估 × ${sf}，${state.settings?.speedOverride ? '用户手动设定' : '来自历史时间记录'}）`);
+  if (state.settings?.speedOverride) lines.push(`速率系数：用户手动设成 ×${state.settings.speedOverride}（App 排程时自动乘，你给 estimateMin 写正常估计就好）`);
+  else {
+    const ml = modelForAi(estimateModelOf(state, now));
+    lines.push(...(ml.length ? ml : ['时长统计：还没有做完并计时的任务，App 先按预估排']));
+  }
   {
     const rd = state.settings?.restDayWeekday;
     const se = state.settings;
@@ -1334,11 +1372,11 @@ C. 聊天、提问、倾诉（包括和计划无关的任何话题）→ 像朋�
 永远不要只回「好的 / 收到」。你的操作要等他点「应用」才生效，所以说「给你拟好了…」，不要说「已经加好了」。
 
 ## 可用操作
-- add_task {"type":"add_task","title":"动词开头的具体任务","estimateMin":总分钟,"energyCost":"high|medium|low","due":"YYYY-MM-DD 截止","notBefore":"YYYY-MM-DD 哪天开始/哪天做","window":"morning|afternoon|evening","startTime":"HH:MM 只在他说了几点时填","tag":"沿用已有分类","quadrant":"important_urgent|not_important_urgent|important_not_urgent|not_important_not_urgent（他说了才填）","goal":"已有目标名，可省略","exact":true（他说了时长/速度时加）}
+- add_task {"type":"add_task","title":"动词开头的具体任务","estimateMin":总分钟,"energyCost":"high|medium|low","due":"YYYY-MM-DD 截止","notBefore":"YYYY-MM-DD 哪天开始/哪天做","window":"morning|afternoon|evening","startTime":"HH:MM 只在他说了几点时填","tag":"沿用已有分类","quadrant":"important_urgent|not_important_urgent|important_not_urgent|not_important_not_urgent（他说了才填）","goal":"已有目标名，可省略","kind":"学习复习|写作|编程|阅读|作业练习|整理杂事|其他","exact":true（他说了时长/速度时加）}
 - update_task {"type":"update_task","taskId":"…","title"/"estimateMin"/"energyCost"/"due"/"notBefore"/"window"/"startTime"/"tag"/"quadrant": 只写要改的，清空写 null}
-- split_task {"type":"split_task","taskId":"已有任务 id（新任务省略，改填 title/due/goal/tag）","notBefore":"YYYY-MM-DD","steps":[{"title":"做哪一部分（写清页码/章节/题号）","estimateMin":分钟,"energyCost":"…","date":"YYYY-MM-DD 他指定了哪天才填"}]}
+- split_task {"type":"split_task","taskId":"已有任务 id（新任务省略，改填 title/due/goal/tag）","notBefore":"YYYY-MM-DD","kind":"学习复习|写作|编程|阅读|作业练习|整理杂事|其他","steps":[{"title":"做哪一部分（写清页码/章节/题号）","estimateMin":分钟,"energyCost":"…","date":"YYYY-MM-DD 他指定了哪天才填"}]}
   步骤按先后顺序写，App 会让后一步排在前一步之后；每步不超过他的「一次最多专注」。
-- add_subtask {"type":"add_subtask","parentId":"父任务 id","title":"…","estimateMin":分钟,"date":"可省略","beforeId":"插在哪一步前面（可省略，默认加在最后）"}
+- add_subtask {"type":"add_subtask","parentId":"父任务 id","title":"…","estimateMin":分钟,"date":"可省略","beforeId":"插在哪一步前面（可省略，默认加在最后）","kind":"学习复习|写作|编程|阅读|作业练习|整理杂事|其他"}
 - complete_task {"type":"complete_task","taskId":"…"}
 - log_progress {"type":"log_progress","taskId":"…","note":"用他的话：7 页只学了 2 页","doneRatio":0.29,"minutes":他说了花多久才填}
 - delete_task {"type":"delete_task","taskId":"…"}（删父任务会连子任务一起删）
@@ -1352,6 +1390,7 @@ C. 聊天、提问、倾诉（包括和计划无关的任何话题）→ 像朋�
 1. id 一律从「当前数据」里原样复制。「当前数据」永远是准的；对话历史里说过、但数据里没有的，说明没应用或已删掉，需要就重新加。
 2. 分清：要花时间去做的 → 任务；时间定死要占用的（上课、开会、聚会、吃饭、看病，比如「今天 16:30–20:30 吃火锅」）→ add_fixed_event，App 会避开；只是要记住的日子（生日、纪念日）→ add_event。DDL / 交 / 作业 / pre / quiz / 考试 / 报告一律是任务，只有截止日的用 add_task 只填 due。
 3. 「周五写报告」= 那天做（notBefore 和 due 都填那天）；「周五前交」= 截止（只填 due；要花时间做的再填 estimateMin，App 会在截止前排）；「12/8 开始、12/13 截止」两个都填。考试的 due 填考试前一天。
+3.5 估时：estimateMin 写正常情况下的估计，不要自己乘他的速度倍数（App 会按上下文里「时长统计」自动校准）；标题里写清页数 / 题数（第 1–8 页、20 道题），App 会按他每页 / 每题的历史用时自动算。每个任务都填 kind（学 PPT、复习课件 = 学习复习；做 PPT、写报告 = 写作；刷题、作业 = 作业练习）。
 4. 拆不拆：他只是加一件事 → 一个 add_task（App 会按专注时长自动分段）。他让你规划 / 安排一件要好几次才能做完的事、或明确说拆 → split_task，按内容分步（第 1–8 页、第 9–16 页…）。
 5. 先后顺序：有先后的步骤（先骨架再正文、先学 1–8 页再学 9–16 页）永远前面的在前。补回或新加某个大任务的一步，用 add_subtask 挂到父任务下面，用 beforeId 放到正确位置，不要单独 add_task。
 6. 做完了 → complete_task；做了一部分 → 先 log_progress，再只把剩下的补上（改动越小越好，排好的其他步骤能不动就不动）。按实际速度截止前排不下，要直说差多少，并给 2–3 个选择。
@@ -1498,5 +1537,99 @@ export function scheduleSummary(before: PlanState, after: PlanState, actions: As
   const more = items.length > max ? `\n- …还有 ${items.length - max} 段，应用后在日历上看` : '';
   const un = sch.unscheduled?.filter(u => touched.has(u.id)) ?? [];
   const warn = un.length ? `\n⚠️ ${un.map(u => `「${u.title}」`).join('、')}在截止前排不下，可能要加时间或往后放。` : '';
-  return `**📅 按你的作息排好的时间**\n${lines.join('\n')}${more}${warn}`;
+  // 不顺的话（按你历史上偏慢的那 20% 情况）还赶不赶得上
+  let risk = '';
+  try {
+    const unIds = new Set(un.map(u => u.id));
+    const slow = replan(after, now, undefined, 'p80').unscheduled.filter(u => touched.has(u.id) && !unIds.has(u.id) && u.due);
+    if (slow.length) risk = `\n🟡 按你平时的速度排得下；但要是不顺（像你最慢的那几次），${slow.map(u => `「${u.title}」`).join('、')}可能赶不上 ${slow[0].due?.slice(5).replace('-', '/')}，建议早点开始或留点余地。`;
+  } catch {}
+  return `**📅 按你的作息排好的时间**（时长已按你的历史速度校准）\n${lines.join('\n')}${more}${warn}${risk}`;
+}
+
+// ---------------------------------------------------------------------------
+// 时长数据质量：做完后问一句
+// ---------------------------------------------------------------------------
+export const ASK_ACTUAL_EVENT = 'myplan:ask-actual';
+export type ActualQuestion = {
+  taskId: string;
+  title: string;
+  est: number;
+  /** 已计时分钟；0 = 没计时就打勾了 */
+  spent: number;
+  kind: 'untimed' | 'outlier';
+};
+
+/**
+ * 刚做完（30 分钟内）、还没问过的任务：
+ * - 没计时就打勾 → 问「大概花了多久」
+ * - 实际是预估的 3 倍以上 / 1/3 以下 → 问「算不算进统计」（不答就先不算）
+ * 会把 actualAsked 标上（同一个任务只问一次）。
+ */
+export function actualQuestions(state: PlanState, now = new Date()): ActualQuestion[] {
+  const spent = spentByTask(state.timeLogs);
+  const out: ActualQuestion[] = [];
+  for (const r of allTasks(state.goals)) {
+    const t = r.task;
+    if (!t.done || t.split || t.actualAsked || !t.doneAt) continue;
+    if (now.getTime() - new Date(t.doneAt).getTime() > 30 * 60000) continue;
+    const s = spent.get(t.id) ?? 0;
+    const est = t.originalEstimateMin ?? t.estimateMin;
+    if (s < 5) out.push({ taskId: t.id, title: t.title, est, spent: 0, kind: 'untimed' });
+    else if (!t.exact && est >= 5 && (s / est > 3 || s / est < 1 / 3)) out.push({ taskId: t.id, title: t.title, est, spent: s, kind: 'outlier' });
+    else continue;
+    t.actualAsked = true;
+  }
+  return out.slice(0, 3);
+}
+
+/** 补记实际用时（没计时就打勾的） */
+export async function recordActual(taskId: string, minutes: number) {
+  const state = await loadPlanState();
+  const ref = allTasks(state.goals).find(r => r.task.id === taskId);
+  if (!ref || !(minutes > 0)) return;
+  const end = ref.task.doneAt ? new Date(ref.task.doneAt) : new Date();
+  const start = new Date(end.getTime() - minutes * 60000);
+  const log: TimeLog = {
+    id: randomId(),
+    title: ref.task.title,
+    taskId,
+    category: '任务',
+    startAt: start.toISOString(),
+    endAt: end.toISOString(),
+    minutes: Math.round(minutes),
+    estimateMin: ref.task.originalEstimateMin ?? ref.task.estimateMin,
+    source: 'manual',
+    note: '做完后补记',
+    createdAt: new Date().toISOString(),
+  };
+  const logs = await loadJSON<TimeLog[]>(KEYS.timeLogs, []);
+  await saveJSON(KEYS.timeLogs, [log, ...logs]);
+  if (typeof window !== 'undefined' && window.dispatchEvent) window.dispatchEvent(new Event('myplan:data-changed'));
+}
+
+/** 这条算不算进时长统计 */
+export async function setStatsIncluded(taskId: string, included: boolean) {
+  const state = await loadPlanState();
+  const t = allTasks(state.goals).find(r => r.task.id === taskId)?.task;
+  if (!t) return;
+  if (included) {
+    delete t.statsExcluded;
+    t.statsConfirmed = true;
+  } else {
+    t.statsExcluded = true;
+    delete t.statsConfirmed;
+  }
+  t.actualAsked = true;
+  await commitState(state);
+}
+
+/** 改任务类型（统计和排程都按新类型算） */
+export async function setTaskKind(taskId: string, kind: string | undefined) {
+  const state = await loadPlanState();
+  const t = allTasks(state.goals).find(r => r.task.id === taskId)?.task;
+  if (!t) return;
+  if (isKind(kind)) t.kind = kind;
+  else delete t.kind;
+  await commitState(state);
 }

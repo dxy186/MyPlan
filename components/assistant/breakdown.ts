@@ -9,8 +9,9 @@ import { EnergyCost, KEYS, PlanTask, addDays, diffDays, loadJSON, minutesToHM, r
 import { ScheduleResult } from '@/app/utils/scheduler';
 
 import { loadReviews, reasonSummary } from './followup';
+import { modelForAi } from '@/app/utils/estimate-model';
 import { buildInsights, categoryFactors, categoryOf, habitsForAi, loadBlockLog } from './habits';
-import { PlanState, allTasks, commitState, effectiveSpeed, explicitStart, loadPlanState, spentByTask, splitTaskInGoals } from './plan-store';
+import { PlanState, allTasks, commitState, effectiveSpeed, estimateModelOf, explicitStart, loadPlanState, spentByTask, splitTaskInGoals } from './plan-store';
 
 export const BREAKDOWN_EVENT = 'myplan:breakdown';
 export const DATA_CHANGED_EVENT = 'myplan:data-changed';
@@ -76,7 +77,7 @@ const PROMPT = `你是用户的学习 / 工作教练，擅长把模糊的大任�
 拆分规则：
 - 3–6 步，按先后顺序排列；第 1 步必须很小（≤15 分钟）、零门槛，比如「打开文档，写下标题和 3 个关键词」，帮用户克服拖延。
 - 每步 15–120 分钟；超过 120 分钟的再拆。
-- 估时要按用户的真实速度：参考「速率系数」和各类任务的速率，宁可多估一点；总时长要现实。
+- estimateMin 写正常情况下的估计，不要自己乘用户的速度倍数：App 会按用户的历史速度（下面「用户的速度」）自动校准。但往每天分配步骤时要算上校准后的实际时长（≈ 估计 × 倍数），别把一天塞爆。
 - 要动脑的（写作、编程、难题）标 high，一般学习 / 整理标 medium，机械性的标 low。
 - date：这一步大概哪天做（参考「可用日期」，空闲为 0 的日子不要放）。实际排程只看先后顺序和截止日：时间够的话一天会连着做好几步，所以不用刻意一天一步；第一步的 date 是整组最早开始的日子（一般就是今天）。最后一步最好比截止早一天留缓冲（截止就是今天的除外）。
 - 必须遵守用户亲口说过的偏好。`;
@@ -106,7 +107,7 @@ export async function requestBreakdown(taskId: string, answers?: { q: string; a:
   const until = ref.task.due && diffDays(startFrom, ref.task.due) >= 0 ? ref.task.due : addDays(startFrom, 6);
   const free = freeMinutesByDay(state, schedule, taskId, until, startFrom);
   const sf = effectiveSpeed(state);
-  const cat = categoryOf(ref.task.title);
+  const cat = categoryOf(ref.task.title, ref.task.kind);
   const catStat = categoryFactors(state.timeLogs, state.goals).find(c => c.category === cat);
   const insights = buildInsights(state.timeLogs, state.goals, await loadBlockLog(), reasonSummary(await loadReviews()));
   const spent = spentByTask(state.timeLogs).get(taskId) ?? 0;
@@ -131,8 +132,9 @@ export async function requestBreakdown(taskId: string, answers?: { q: string; a:
     ...free.map(f => `${f.date} 周${WEEK[weekdayOf(f.date)]}：${f.free} 分钟${f.note ? `（${f.note}）` : ''}`),
     '',
     `## 用户的速度`,
-    `整体速率系数：${sf}（实际耗时 ≈ 预估 × ${sf}）`,
+    `整体：实际耗时 ≈ 预估 × ${sf}`,
     catStat ? `「${cat}」类任务：实际约是预估的 ${catStat.factor} 倍（${catStat.samples} 个样本）` : `「${cat}」类任务：样本还不够`,
+    ...modelForAi(estimateModelOf(state)).filter(l => l.startsWith('按单位')),
     habitsForAi(insights, state.memories ?? []),
   ].join('\n');
 
@@ -171,7 +173,8 @@ export async function requestBreakdown(taskId: string, answers?: { q: string; a:
  */
 export async function applyBreakdown(taskId: string, steps: BreakdownStep[]): Promise<PlanState> {
   const state = await loadPlanState();
-  splitTaskInGoals(state.goals, taskId, steps);
+  // AI 拆出来的步骤，预估算 AI 估的（统计时分开校准）
+  for (const k of splitTaskInGoals(state.goals, taskId, steps)) k.estimateBy = 'ai';
   await commitState(state);
   notifyDataChanged();
   return state;
