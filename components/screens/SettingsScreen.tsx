@@ -276,7 +276,7 @@ function AiSettingsPanel() {
             </TouchableOpacity>
           ) : null}
         </Field>
-        <Field label="模型">
+        <Field label="模型" hint="DeepSeek 想要排程更准：填 deepseek-reasoner（推理模型，先想清楚再答，每次多等 20–60 秒）；日常快速聊天用 deepseek-chat">
           <TextInput style={[styles.input, { width: 260 }]} value={model} onChangeText={setModel} placeholder={prov.model || '模型名'} placeholderTextColor="#aaa" autoCapitalize="none" />
           <TouchableOpacity onPress={() => { setPickFor('model'); fetchModels(); }}>
             <Text style={styles.link}>获取模型列表</Text>
