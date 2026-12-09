@@ -65,6 +65,7 @@ export const FOCUS_ASSISTANT_EVENT = 'myplan:focus-assistant';
 
 /** proposal：这条回复带的调整方案后来有没有被确认 */
 type Msg = ChatMsg;
+const AI_DRAFT_KEY = '@myplan__ai_draft';
 
 /** 把还没确认的方案标记为某个状态 */
 function markPending(h: Msg[], to: 'applied' | 'dismissed'): Msg[] {
@@ -383,11 +384,32 @@ function normalizeAiResult(r: unknown): { reply: string; actions: AssistantActio
   return { reply, actions };
 }
 
-export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | 'ai' }) {
+export default function AssistantScreen({ mode = 'today', visible = true }: { mode?: 'today' | 'ai'; visible?: boolean }) {
+  // AI 页一直挂着（切到别的页面也不卸载）：AI 想着的时候切走也会继续，输入框里的字也还在
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const [state, setState] = useState<PlanState | null>(null);
   const [schedule, setSchedule] = useState<ScheduleResult | null>(null);
   const [history, setHistory] = useState<Msg[]>([]);
   const [input, setInput] = useState('');
+  // 草稿也存一份到本机：刷新页面 / 重开 App 后还在
+  const draftLoaded = useRef(false);
+  useEffect(() => {
+    if (mode !== 'ai') return;
+    AsyncStorage.getItem(AI_DRAFT_KEY)
+      .then(v => {
+        if (v) setInput(cur => cur || v);
+      })
+      .catch(() => {})
+      .finally(() => {
+        draftLoaded.current = true;
+      });
+  }, [mode]);
+  useEffect(() => {
+    if (mode !== 'ai' || !draftLoaded.current) return;
+    const t = setTimeout(() => void AsyncStorage.setItem(AI_DRAFT_KEY, input).catch(() => {}), 400);
+    return () => clearTimeout(t);
+  }, [input, mode]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [proposal, setProposal] = useState<Proposal | null>(null);
@@ -462,6 +484,7 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
   useEffect(() => {
     if (typeof window === 'undefined' || !window.addEventListener || mode !== 'ai') return;
     const onPaste = (e: ClipboardEvent) => {
+      if (!visibleRef.current) return;
       const files = imagesFromTransfer(e.clipboardData);
       if (files.length) {
         e.preventDefault();
@@ -479,6 +502,7 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
       }
     };
     const onDragOver = (e: DragEvent) => {
+      if (!visibleRef.current) return;
       if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
         e.preventDefault();
         setDragOver(true);
@@ -488,6 +512,7 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
       if (!e.relatedTarget) setDragOver(false);
     };
     const onDrop = (e: DragEvent) => {
+      if (!visibleRef.current) return;
       const files = imagesFromTransfer(e.dataTransfer);
       // 拖进来的文档（PDF / Word / PPT …）
       const docFiles = Array.from(e.dataTransfer?.files ?? []).filter(isDocFile);
@@ -550,7 +575,7 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
   // Ctrl+K 聚焦输入框
   useEffect(() => {
     if (Platform.OS !== 'web') return;
-    const focus = () => inputRef.current?.focus();
+    const focus = () => visibleRef.current && inputRef.current?.focus();
     window.addEventListener(FOCUS_ASSISTANT_EVENT, focus);
     const t = setTimeout(focus, 300);
     return () => {
