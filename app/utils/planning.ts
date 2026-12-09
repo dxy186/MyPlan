@@ -371,8 +371,10 @@ export type PlanTask = {
   progressNote?: string;
   /** 只在排程时用：这个任务正在计时 */
   running?: boolean;
-  /** 任务类型（学习复习 / 写作 / 编程…）：AI 建任务时给，用户可以改；没有就按标题猜 */
+  /** 布鲁姆认知层级（记忆 / 理解 / 应用 / 分析 / 评价 / 创造 / 执行）：AI 判断，用户可以改；没有就先按标题猜 */
   kind?: string;
+  /** 层级是谁定的：ai = AI 判断的；me = 你改的；没有 = 还没判断（后台会让 AI 判断） */
+  kindBy?: 'ai' | 'me';
   /** 明确度：clear = 有可数的终点；open = 做到够好为止；没有就按标题和类型猜 */
   clarity?: 'clear' | 'open';
   /** 预估是谁给的：ai = AI 估的；没有 = 用户自己 */

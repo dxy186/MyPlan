@@ -187,7 +187,7 @@ export default function TimeLogPanel() {
       <View style={styles.card}>
         <Text style={styles.cardTitle}>📏 你的时长规律</Text>
         <Text style={styles.subText}>
-          参考类预测：按「在做什么 × 终点明确不明确」分组，看你每组实际是预估的几倍；再叠上第一次做、规模、耗能高、AI 估的这几个修正。
+          参考类预测：按「布鲁姆认知层级（AI 判断）× 终点明确不明确」分组，看你每组实际是预估的几倍；再叠上第一次做、规模、AI 估的这几个修正。
           样本少的组先参考整体，越近的数据越重要（60 天前的算一半），离谱的（3 倍以上 / 1/3 以下）你确认了才算。排程按「一般」排，检查截止按「不顺」（你最慢的那 20% 情况）。
         </Text>
         {model.n === 0 ? (
@@ -195,7 +195,7 @@ export default function TimeLogPanel() {
         ) : (
           <>
             <View style={styles.tRow}>
-              <Text style={[styles.tCell, styles.tHead, { flex: 1.6 }]}>在做什么 · 终点</Text>
+              <Text style={[styles.tCell, styles.tHead, { flex: 1.6 }]}>认知层级 · 终点</Text>
               <Text style={[styles.tCell, styles.tHead]}>样本</Text>
               <Text style={[styles.tCell, styles.tHead]}>一般</Text>
               <Text style={[styles.tCell, styles.tHead]}>不顺</Text>
@@ -245,7 +245,6 @@ export default function TimeLogPanel() {
                     <Text style={styles.logDetail}>
                       {s.doneAt.slice(5, 10)} · 预估 {s.est} → 实际 {s.actual} 分（×{Math.round(s.ratio * 100) / 100}）· {s.by === 'ai' ? 'AI 估的' : '你估的'}
                       {s.novel ? ' · 🆕 第一次' : ''}
-                      {s.deep ? ' · 耗能高' : ''}
                       {s.units ? ` · ${s.units.n}${s.units.unit}（${Math.round((s.actual / s.units.n) * 10) / 10} 分/${s.units.unit}）` : ''}
                     </Text>
                   </View>

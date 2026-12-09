@@ -336,7 +336,7 @@ function TaskEditor({
         ))}
       </View>
       <View style={styles.row}>
-        <Text style={styles.lbl}>在做什么</Text>
+        <Text style={styles.lbl}>认知层级</Text>
         {TASK_KINDS.map(k => (
           <TouchableOpacity
             key={k}
@@ -364,7 +364,10 @@ function TaskEditor({
           </TouchableOpacity>
         ))}
       </View>
-      <Text style={styles.hint}>{kind}：{KIND_HINT[kind]}　·　{CLARITY_CN[clarity]}{pred?.novel ? '　·　🆕 以前没做过类似的' : ''}</Text>
+      <Text style={styles.hint}>
+        {task.kindBy === 'me' ? '✋ 你定的' : task.kindBy === 'ai' ? '🧠 AI 判断' : '⏳ AI 还没判断（先按标题猜）'}：{kind}——{KIND_HINT[kind]}　·　{CLARITY_CN[clarity]}
+        {pred?.novel ? '　·　🆕 以前没做过类似的' : ''}
+      </Text>
       {pred && !task.exact && pred.p50 !== Number(minutes) ? (
         <Text style={styles.hint}>
           📏 按你的历史速度：一般约 {pred.p50} 分钟，不顺的话约 {pred.p80} 分钟（{pred.how}）。排程按「一般」排，检查截止按「不顺」。

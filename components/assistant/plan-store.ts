@@ -479,6 +479,7 @@ export function splitTaskInGoals(goals: Goal[], taskId: string, steps: SplitStep
       parentId: original.id,
       // 步骤没单独给类型：先看步骤标题能不能猜出来，猜不出就跟父任务
       kind: normalizeKind(st.kind) ?? guessKindOrNull(st.title) ?? normalizeKind(original.kind) ?? guessKindOrNull(original.title) ?? undefined,
+      ...(normalizeKind(st.kind) ? { kindBy: 'ai' as const } : {}),
       ...(st.open !== undefined ? { clarity: st.open ? 'open' : 'clear' } : original.clarity ? { clarity: original.clarity } : {}),
     };
     // 指定了几点做的步骤：钉在那天那个时间（细化之前排好的时间段）
@@ -661,7 +662,7 @@ export function applyActions(
             done: false,
             createdAt: new Date().toISOString(),
             ...(a.exact ? { exact: true } : {}),
-            ...(normalizeKind(a.kind) ? { kind: normalizeKind(a.kind) } : {}),
+            ...(normalizeKind(a.kind) ? { kind: normalizeKind(a.kind), kindBy: a.by === 'ai' ? ('ai' as const) : ('me' as const) } : {}),
             ...(typeof a.open === 'boolean' ? { clarity: a.open ? ('open' as const) : ('clear' as const) } : {}),
             ...(a.by === 'ai' && !a.exact ? { estimateBy: 'ai' as const } : {}),
           };
@@ -688,7 +689,11 @@ export function applyActions(
             }
             t.estimateMin = est;
           }
-          if (a.kind !== undefined) t.kind = normalizeKind(a.kind);
+          if (a.kind !== undefined) {
+            t.kind = normalizeKind(a.kind);
+            if (t.kind) t.kindBy = a.by === 'ai' ? 'ai' : 'me';
+            else delete t.kindBy;
+          }
           if (typeof a.open === 'boolean') t.clarity = a.open ? 'open' : 'clear';
           if (a.energyCost && COSTS.includes(a.energyCost)) t.energyCost = a.energyCost;
           if (a.due !== undefined) t.due = a.due === null ? undefined : safeDate(a.due) ?? t.due;
@@ -731,12 +736,15 @@ export function applyActions(
               deps: [],
               done: false,
               createdAt: new Date().toISOString(),
-              ...(normalizeKind(a.kind) ? { kind: normalizeKind(a.kind) } : {}),
+              ...(normalizeKind(a.kind) ? { kind: normalizeKind(a.kind), kindBy: a.by === 'ai' ? ('ai' as const) : ('me' as const) } : {}),
               ...(typeof a.open === 'boolean' ? { clarity: a.open ? ('open' as const) : ('clear' as const) } : {}),
             });
           }
           const parent = find(id)!.task;
-          if (a.taskId && normalizeKind(a.kind)) parent.kind = normalizeKind(a.kind);
+          if (a.taskId && normalizeKind(a.kind)) {
+            parent.kind = normalizeKind(a.kind);
+            parent.kindBy = a.by === 'ai' ? 'ai' : 'me';
+          }
           // 拆已有任务时也可以顺便设开始日期（「12/8 开始做」）
           if (a.taskId && safeDate(a.notBefore)) {
             parent.notBefore = safeDate(a.notBefore);
@@ -880,6 +888,7 @@ export function applyActions(
           }
           if (date) child.notBefore = date;
           child.kind = normalizeKind(a.kind) ?? guessKindOrNull(title) ?? normalizeKind(parent.kind) ?? guessKindOrNull(parent.title) ?? undefined;
+          if (normalizeKind(a.kind)) child.kindBy = a.by === 'ai' ? 'ai' : 'me';
           if (typeof a.open === 'boolean') child.clarity = a.open ? 'open' : 'clear';
           else if (parent.clarity) child.clarity = parent.clarity;
           if (a.by === 'ai') child.estimateBy = 'ai';
@@ -1385,11 +1394,11 @@ C. 聊天、提问、倾诉（包括和计划无关的任何话题）→ 像朋�
 永远不要只回「好的 / 收到」。你的操作要等他点「应用」才生效，所以说「给你拟好了…」，不要说「已经加好了」。
 
 ## 可用操作
-- add_task {"type":"add_task","title":"动词开头的具体任务","estimateMin":总分钟,"energyCost":"high|medium|low","due":"YYYY-MM-DD 截止","notBefore":"YYYY-MM-DD 哪天开始/哪天做","window":"morning|afternoon|evening","startTime":"HH:MM 只在他说了几点时填","tag":"沿用已有分类","quadrant":"important_urgent|not_important_urgent|important_not_urgent|not_important_not_urgent（他说了才填）","goal":"已有目标名，可省略","kind":"输入|练习|产出|解决问题|执行","open":true/false,"exact":true（他说了时长/速度时加）}
+- add_task {"type":"add_task","title":"动词开头的具体任务","estimateMin":总分钟,"energyCost":"high|medium|low","due":"YYYY-MM-DD 截止","notBefore":"YYYY-MM-DD 哪天开始/哪天做","window":"morning|afternoon|evening","startTime":"HH:MM 只在他说了几点时填","tag":"沿用已有分类","quadrant":"important_urgent|not_important_urgent|important_not_urgent|not_important_not_urgent（他说了才填）","goal":"已有目标名，可省略","kind":"记忆|理解|应用|分析|评价|创造|执行","open":true/false,"exact":true（他说了时长/速度时加）}
 - update_task {"type":"update_task","taskId":"…","title"/"estimateMin"/"energyCost"/"due"/"notBefore"/"window"/"startTime"/"tag"/"quadrant": 只写要改的，清空写 null}
-- split_task {"type":"split_task","taskId":"已有任务 id（新任务省略，改填 title/due/goal/tag）","notBefore":"YYYY-MM-DD","kind":"输入|练习|产出|解决问题|执行","open":true/false,"steps":[{"title":"做哪一部分（写清页码/章节/题号）","estimateMin":分钟,"energyCost":"…","date":"YYYY-MM-DD 他指定了哪天才填"}]}
+- split_task {"type":"split_task","taskId":"已有任务 id（新任务省略，改填 title/due/goal/tag）","notBefore":"YYYY-MM-DD","kind":"记忆|理解|应用|分析|评价|创造|执行","open":true/false,"steps":[{"title":"做哪一部分（写清页码/章节/题号）","estimateMin":分钟,"energyCost":"…","date":"YYYY-MM-DD 他指定了哪天才填"}]}
   步骤按先后顺序写，App 会让后一步排在前一步之后；每步不超过他的「一次最多专注」。
-- add_subtask {"type":"add_subtask","parentId":"父任务 id","title":"…","estimateMin":分钟,"date":"可省略","beforeId":"插在哪一步前面（可省略，默认加在最后）","kind":"输入|练习|产出|解决问题|执行","open":true/false}
+- add_subtask {"type":"add_subtask","parentId":"父任务 id","title":"…","estimateMin":分钟,"date":"可省略","beforeId":"插在哪一步前面（可省略，默认加在最后）","kind":"记忆|理解|应用|分析|评价|创造|执行","open":true/false}
 - complete_task {"type":"complete_task","taskId":"…"}
 - log_progress {"type":"log_progress","taskId":"…","note":"用他的话：7 页只学了 2 页","doneRatio":0.29,"minutes":他说了花多久才填}
 - delete_task {"type":"delete_task","taskId":"…"}（删父任务会连子任务一起删）
@@ -1403,7 +1412,7 @@ C. 聊天、提问、倾诉（包括和计划无关的任何话题）→ 像朋�
 1. id 一律从「当前数据」里原样复制。「当前数据」永远是准的；对话历史里说过、但数据里没有的，说明没应用或已删掉，需要就重新加。
 2. 分清：要花时间去做的 → 任务；时间定死要占用的（上课、开会、聚会、吃饭、看病，比如「今天 16:30–20:30 吃火锅」）→ add_fixed_event，App 会避开；只是要记住的日子（生日、纪念日）→ add_event。DDL / 交 / 作业 / pre / quiz / 考试 / 报告一律是任务，只有截止日的用 add_task 只填 due。
 3. 「周五写报告」= 那天做（notBefore 和 due 都填那天）；「周五前交」= 截止（只填 due；要花时间做的再填 estimateMin，App 会在截止前排）；「12/8 开始、12/13 截止」两个都填。考试的 due 填考试前一天。
-3.5 估时：estimateMin 写正常情况下的估计，不要自己乘他的速度倍数（App 会按上下文里「时长统计」自动校准）；标题里写清页数 / 题数（第 1–8 页、20 道题），App 会按他每页 / 每题的历史用时自动算。每个任务都填 kind（认知动作：学 / 读 / 听课 / 看课件 = 输入；刷题 / 作业 / 背 / 考试 = 练习；写 / 做 PPT / 设计 = 产出；编程 / debug / 想方案 = 解决问题；整理 / 交 / 杂事 = 执行）和 open（做到「够好」为止、没有可数终点的写作 / 设计 / 想方案 = true；有页数 / 题数 / 明确交付物的 = false）。
+3.5 估时：estimateMin 写正常情况下的估计，不要自己乘他的速度倍数（App 会按上下文里「时长统计」自动校准）；标题里写清页数 / 题数（第 1–8 页、20 道题），App 会按他每页 / 每题的历史用时自动算。每个任务都填 kind = 布鲁姆认知层级（看这件事主要要他的脑子做什么，不看科目）：记忆 = 背下来 / 默写；理解 = 学课件、听课、读教材、预习，弄懂意思；应用 = 刷题、写作业、练琴、考试、照步骤做；分析 = 拆开看结构 / 找原因（分析数据、实验结果分析、比较理论、debug）；评价 = 按标准判断好坏（审稿、批改、复盘、权衡方案）；创造 = 做出新东西（写论文 / 文章、做 PPT、设计、写代码实现功能）；执行 = 基本不动脑的杂事（整理、交、打印）。拆出来的每一步也各填各的（同一个 PPT 的「学第 1–8 页」是理解，「把重点背下来」是记忆）和 open（做到「够好」为止、没有可数终点的写作 / 设计 / 想方案 = true；有页数 / 题数 / 明确交付物的 = false）。
 4. 拆不拆：他只是加一件事 → 一个 add_task（App 会按专注时长自动分段）。他让你规划 / 安排一件要好几次才能做完的事、或明确说拆 → split_task，按内容分步（第 1–8 页、第 9–16 页…）。
 5. 先后顺序：有先后的步骤（先骨架再正文、先学 1–8 页再学 9–16 页）永远前面的在前。补回或新加某个大任务的一步，用 add_subtask 挂到父任务下面，用 beforeId 放到正确位置，不要单独 add_task。
 6. 做完了 → complete_task；做了一部分 → 先 log_progress，再只把剩下的补上（改动越小越好，排好的其他步骤能不动就不动）。按实际速度截止前排不下，要直说差多少，并给 2–3 个选择。
@@ -1643,8 +1652,13 @@ export async function setTaskKind(taskId: string, kind: string | undefined) {
   const t = allTasks(state.goals).find(r => r.task.id === taskId)?.task;
   if (!t) return;
   const k = normalizeKind(kind);
-  if (k) t.kind = k;
-  else delete t.kind;
+  if (k) {
+    t.kind = k;
+    t.kindBy = 'me';
+  } else {
+    delete t.kind;
+    delete t.kindBy;
+  }
   await commitState(state);
 }
 
