@@ -293,8 +293,8 @@ export default function TimeLogPanel() {
         </View>
         <Text style={styles.tip}>例：预估 60min 的任务，按你的速率会排 {calibrateDemo}min。</Text>
         <Text style={styles.subText}>
-          样本：{sampleCount} 个（同一任务的多次计时合并，做完才计入）。自动时每类任务按上面表里各自的倍数算，这里只是整体的。
-          {override !== undefined ? `；按记录自动算是 ×${autoFactor.toFixed(2)}` : ''}
+          样本：{sampleCount} 个（同一任务的多次计时合并，做完才计入）
+          {override !== undefined ? `；按记录自动算是 ×${autoFactor.toFixed(2)}。现在是手动，上面的分类规律不会用在排程上，点「自动」才会用` : '。自动时每类任务按上面表里各自的倍数算，这里只是整体的'}。
         </Text>
         <View style={styles.speedRow}>
           <Text style={styles.subText}>手动调整：</Text>
