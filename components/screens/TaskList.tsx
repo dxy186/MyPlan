@@ -2,6 +2,7 @@
  * 📋 全部任务：唯一的一份任务列表（按目标分组），可以筛选、勾完成、改时长耗能、开始计时、加任务。
  * 所有改动都会从现在起重新排程，今天页 / 日历 / AI 看到的都是同一份。
  */
+import { EstTask, EstimateModel, TASK_KINDS, TaskKind, kindOf, predictTask } from '@/app/utils/estimate-model';
 import { announceDeleted, snapshotBeforeDelete } from '@/components/assistant/undo';
 import DateField from '@/components/ui/DateField';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -37,6 +38,7 @@ import {
   markGoalCompletion,
   setChildrenDone,
   spentByTask,
+  estimateModelOf,
 } from '@/components/assistant/plan-store';
 import { confirmAsync } from '@/components/ui/confirm';
 import { PRI, PriDot, priOf } from '@/components/data/priority';
@@ -261,6 +263,8 @@ function TaskEditor({
   onDelete,
   onClose,
   parentDue,
+  model,
+  speedOverride,
 }: {
   task: PlanTask;
   onSave: (a: AssistantAction, keepOpen?: boolean) => void;
@@ -268,6 +272,9 @@ function TaskEditor({
   onClose: () => void;
   /** 子任务：父任务的截止日（自己没设时跟它一致） */
   parentDue?: string;
+  /** 时长模型 */
+  model?: EstimateModel | null;
+  speedOverride?: number;
 }) {
   const [title, setTitle] = useState(task.title);
   const [minutes, setMinutes] = useState(String(task.estimateMin));
@@ -276,6 +283,8 @@ function TaskEditor({
   const [win, setWin] = useState<TaskWindow | null>(task.window ?? null);
   const [startDate, setStartDate] = useState(task.notBefore ?? '');
   const [startTime, setStartTime] = useState(task.startMin !== undefined ? minutesToHM(task.startMin) : '');
+  const [kind, setKind] = useState<TaskKind>(kindOf(task));
+  const pred = model && Number(minutes) >= 5 ? predictTask({ ...task, kind, estimateMin: Number(minutes) } as EstTask, model, speedOverride) : null;
   const dueOk = normDate(due) !== null;
   const startOk = normDate(startDate) !== null && normTime(startTime) !== null;
   // 保存并重排；keepOpen = 按回车 / 点日历时自动保存，编辑框不关
@@ -325,6 +334,26 @@ function TaskEditor({
           </TouchableOpacity>
         ))}
       </View>
+      <View style={styles.row}>
+        <Text style={styles.lbl}>类型</Text>
+        {TASK_KINDS.map(k => (
+          <TouchableOpacity
+            key={k}
+            style={[styles.chip, kind === k && styles.chipBlue]}
+            onPress={() => {
+              setKind(k);
+              onSave({ type: 'update_task', taskId: task.id, kind: k }, true);
+            }}
+          >
+            <Text style={[styles.chipText, kind === k && styles.chipTextOn]}>{k}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+      {pred && !task.exact && pred.p50 !== Number(minutes) ? (
+        <Text style={styles.hint}>
+          📏 按你的历史速度：一般约 {pred.p50} 分钟，不顺的话约 {pred.p80} 分钟（{pred.how}）。排程按「一般」排，检查截止按「不顺」。
+        </Text>
+      ) : null}
       <View style={styles.row}>
         <Text style={styles.lbl}>截止</Text>
         <DateField
@@ -381,6 +410,7 @@ export default function TaskList() {
     return ids;
   }, [running, state]);
   const [schedule, setSchedule] = useState<ScheduleResult | null>(null);
+  const estModel = useMemo(() => (state ? estimateModelOf(state) : null), [state]);
   const [view, setView] = useState<View_>('all');
   const [editing, setEditing] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -1043,6 +1073,8 @@ export default function TaskList() {
                         <TaskEditor
                           task={t}
                           parentDue={t.parentId ? all.find(p => p.id === t.parentId)?.due : undefined}
+                          model={estModel}
+                          speedOverride={state?.settings?.speedOverride}
                           onClose={() => setEditing(null)}
                           onSave={runAction}
                           onDelete={() => {

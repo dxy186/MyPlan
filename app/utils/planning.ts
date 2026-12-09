@@ -371,6 +371,16 @@ export type PlanTask = {
   progressNote?: string;
   /** 只在排程时用：这个任务正在计时 */
   running?: boolean;
+  /** 任务类型（学习复习 / 写作 / 编程…）：AI 建任务时给，用户可以改；没有就按标题猜 */
+  kind?: string;
+  /** 预估是谁给的：ai = AI 估的；没有 = 用户自己 */
+  estimateBy?: 'ai' | 'me';
+  /** 不算进时长统计（用户排除 / 离谱值没确认） */
+  statsExcluded?: boolean;
+  /** 离谱值但用户确认「确实这么久」 */
+  statsConfirmed?: boolean;
+  /** 做完后已经问过实际花了多久 / 是否计入 */
+  actualAsked?: boolean;
   createdAt: string;
 };
 
@@ -498,7 +508,7 @@ export type TimeLog = {
   fragmentType?: '微输入' | '微整理' | '微恢复' | '微充电' | '刷手机';
   note?: string;
   /** 记录来源：gap = 「我现在有空」/ 今天页计时器 */
-  source?: 'gap' | 'timer';
+  source?: 'gap' | 'timer' | 'manual';
   createdAt: string;
 };
 

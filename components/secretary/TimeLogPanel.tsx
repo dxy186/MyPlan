@@ -26,11 +26,10 @@ import {
   loadJSON,
   randomId,
   saveJSON,
-  speedFactor,
-  speedSamples,
   todayStr,
 } from '@/app/utils/planning';
-import { commitState, loadPlanState } from '@/components/assistant/plan-store';
+import { commitState, loadPlanState, setStatsIncluded, setTaskKind } from '@/components/assistant/plan-store';
+import { EstTask, TASK_KINDS, buildModel } from '@/app/utils/estimate-model';
 import { loadScheduleSettings, saveScheduleSettings } from '@/components/data/settings';
 
 const CATEGORY_COLOR: Record<TimeLog['category'], string> = {
@@ -92,7 +91,11 @@ export default function TimeLogPanel() {
   };
 
   const allPlanTasks = useMemo(() => goals.flatMap(g => g.milestones.flatMap(m => m.tasks)), [goals]);
-  const autoFactor = useMemo(() => speedFactor(logs, allPlanTasks), [logs, allPlanTasks]);
+  const model = useMemo(() => buildModel(allPlanTasks as EstTask[], logs), [logs, allPlanTasks]);
+  const autoFactor = model.global;
+  const [kindPick, setKindPick] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const reloadGoals = async () => setGoals((await loadPlanState()).goals);
   const factor = override ?? autoFactor;
 
   const applySpeed = async (v: number | undefined) => {
@@ -111,7 +114,7 @@ export default function TimeLogPanel() {
     await commitState(await loadPlanState());
     setSpeedMsg(val === undefined ? `✅ 改回自动（×${autoFactor.toFixed(2)}），已重新排程` : `✅ 已改成 ×${val.toFixed(2)}，已重新排程`);
   };
-  const sampleCount = useMemo(() => speedSamples(logs, allPlanTasks).length, [logs, allPlanTasks]);
+  const sampleCount = model.n;
 
   const today = todayStr();
   const todayLogs = useMemo(
@@ -180,9 +183,104 @@ export default function TimeLogPanel() {
         </View>
       </View>
 
+      {/* 时长模型 */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>📏 你的时长规律</Text>
+        <Text style={styles.subText}>
+          从做完的任务里算「实际 ÷ 最初预估」：样本少的类型向整体靠拢，越近的数据越重要（60 天前的算一半），离谱的（3 倍以上 / 1/3 以下）你确认了才算。
+          排程按「一般」排，检查截止按「不顺」（你最慢的那 20% 情况）。
+        </Text>
+        {model.n === 0 ? (
+          <Text style={styles.empty}>还没有能用的样本：做完任务前点 ▶ 计时，或打勾后在右下角补一下大概用了多久。</Text>
+        ) : (
+          <>
+            <View style={styles.tRow}>
+              <Text style={[styles.tCell, styles.tHead, { flex: 1.4 }]}>类型</Text>
+              <Text style={[styles.tCell, styles.tHead]}>样本</Text>
+              <Text style={[styles.tCell, styles.tHead]}>一般</Text>
+              <Text style={[styles.tCell, styles.tHead]}>不顺</Text>
+            </View>
+            {model.kinds.map(k => (
+              <View key={k.kind} style={styles.tRow}>
+                <Text style={[styles.tCell, { flex: 1.4 }]}>{k.kind}</Text>
+                <Text style={styles.tCell}>{k.n}</Text>
+                <Text style={[styles.tCell, { color: k.p50 > 1.15 ? '#C62828' : k.p50 < 0.87 ? '#2E7D32' : '#283147' }]}>×{k.p50}</Text>
+                <Text style={styles.tCell}>×{k.p80}</Text>
+              </View>
+            ))}
+            <Text style={styles.subText}>
+              整体 ×{model.global} · 波动 σ {model.sigma}　|　你估的 ×{model.by.me.factor}（{model.by.me.n} 个）· AI 估的 ×{model.by.ai.factor}（{model.by.ai.n} 个）
+            </Text>
+            {model.units.length ? (
+              <Text style={styles.subText}>按单位：{model.units.map(u => `${u.kind} ${u.minPerUnit} 分钟/${u.unit}（${u.n} 个）`).join('；')}</Text>
+            ) : (
+              <Text style={styles.subText}>按单位：标题写清「第 1–8 页」「20 道题」，做完几个以后就能按每页 / 每题算。</Text>
+            )}
+            <Text style={styles.subText}>
+              开工时段：{model.slots.length ? model.slots.map(s => `${s.label} ×${s.factor}（${s.n} 个）`).join('、') : `样本到 30 个以后显示（现在 ${model.n} 个）`}
+            </Text>
+          </>
+        )}
+        {model.samples.length > 0 && (
+          <>
+            <Text style={styles.label}>做完的任务（{model.samples.length}，不计入 {model.samples.filter(s => s.excluded).length}）</Text>
+            {(showAll ? model.samples : model.samples.slice(0, 15)).map(s => (
+              <View key={s.taskId}>
+                <View style={styles.logRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.logDetail, { color: s.excluded ? '#aab' : '#283147', fontSize: 13 }]} numberOfLines={1}>
+                      {s.outlier ? '⚠️ ' : ''}
+                      {s.title}
+                    </Text>
+                    <Text style={styles.logDetail}>
+                      {s.doneAt.slice(5, 10)} · 预估 {s.est} → 实际 {s.actual} 分（×{Math.round(s.ratio * 100) / 100}）· {s.by === 'ai' ? 'AI 估的' : '你估的'}
+                      {s.units ? ` · ${s.units.n}${s.units.unit}（${Math.round((s.actual / s.units.n) * 10) / 10} 分/${s.units.unit}）` : ''}
+                    </Text>
+                  </View>
+                  <TouchableOpacity style={styles.kindChip} onPress={() => setKindPick(kindPick === s.taskId ? null : s.taskId)}>
+                    <Text style={styles.kindChipText}>{s.kind} ▾</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.kindChip, s.excluded ? null : styles.inclOn]}
+                    onPress={async () => {
+                      await setStatsIncluded(s.taskId, s.excluded);
+                      await reloadGoals();
+                    }}
+                  >
+                    <Text style={[styles.kindChipText, s.excluded ? null : { color: '#fff' }]}>{s.excluded ? '不计入' : '计入'}</Text>
+                  </TouchableOpacity>
+                </View>
+                {kindPick === s.taskId && (
+                  <View style={styles.chipWrap}>
+                    {TASK_KINDS.map(k => (
+                      <TouchableOpacity
+                        key={k}
+                        style={[styles.chip, s.kind === k && styles.chipActive]}
+                        onPress={async () => {
+                          setKindPick(null);
+                          await setTaskKind(s.taskId, k);
+                          await reloadGoals();
+                        }}
+                      >
+                        <Text style={[styles.chipText, s.kind === k && styles.chipTextActive]}>{k}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                )}
+              </View>
+            ))}
+            {model.samples.length > 15 && (
+              <TouchableOpacity onPress={() => setShowAll(!showAll)}>
+                <Text style={styles.tip}>{showAll ? '收起' : `显示全部 ${model.samples.length} 条`}</Text>
+              </TouchableOpacity>
+            )}
+          </>
+        )}
+      </View>
+
       {/* 速率校准 */}
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>实际 vs 预估（速率校准）{override !== undefined ? '　· 手动' : '　· 自动'}</Text>
+        <Text style={styles.cardTitle}>整体倍数{override !== undefined ? '　· 手动' : '　· 自动（按上面的规律）'}</Text>
         <View style={styles.rowBetween}>
           <Text style={styles.bigScore}>×{factor.toFixed(2)}</Text>
           <Text style={styles.subText}>
@@ -195,7 +293,7 @@ export default function TimeLogPanel() {
         </View>
         <Text style={styles.tip}>例：预估 60min 的任务，按你的速率会排 {calibrateDemo}min。</Text>
         <Text style={styles.subText}>
-          样本：{sampleCount} 个（同一任务的多次计时合并计算，任务完成后才计入）
+          样本：{sampleCount} 个（同一任务的多次计时合并，做完才计入）。自动时每类任务按上面表里各自的倍数算，这里只是整体的。
           {override !== undefined ? `；按记录自动算是 ×${autoFactor.toFixed(2)}` : ''}
         </Text>
         <View style={styles.speedRow}>
@@ -324,6 +422,12 @@ const styles = StyleSheet.create({
   speedChipTextOn: { color: '#fff', fontWeight: '600' },
   speedInput: { borderWidth: 1, borderColor: '#D6E0EE', borderRadius: 8, paddingVertical: 5, paddingHorizontal: 8, fontSize: 13, width: 110, backgroundColor: '#fff' },
   bigScore: { fontSize: 26, fontWeight: '800', color: '#1976D2' },
+  tRow: { flexDirection: 'row', paddingVertical: 4, borderBottomWidth: 0.6, borderColor: '#eef0f4' },
+  tCell: { flex: 1, fontSize: 13, color: '#283147' },
+  tHead: { color: '#8a94a6', fontWeight: '600', fontSize: 12 },
+  kindChip: { borderWidth: 1, borderColor: '#D6E0EE', borderRadius: 12, paddingVertical: 3, paddingHorizontal: 8, marginLeft: 6 },
+  kindChipText: { fontSize: 11, color: '#455A64' },
+  inclOn: { backgroundColor: '#43A047', borderColor: '#43A047' },
   deleteText: { color: '#E53935', fontSize: 16, fontWeight: 'bold', paddingHorizontal: 6 },
   logRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 7, borderBottomWidth: 0.6, borderColor: '#e6e6ed' },
   logTitle: { fontSize: 13, fontWeight: '700' },

@@ -838,7 +838,15 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
       const unsplit = unsplitUnlessAsked(result.actions as any[], text + quoteNote);
       // 他没说几点，就不用 AI 编的几点：交给排程程序算
       const noTimes = stripUnaskedTimes(unsplit.actions as AssistantAction[], text + quoteNote);
-      result = { ...result, actions: noTimes.actions };
+      // AI 方案里的预估标成「AI 估的」（统计时和你自己估的分开校准）
+      result = {
+        ...result,
+        actions: noTimes.actions.map(a =>
+          a.type === 'add_task' || a.type === 'split_task' || a.type === 'add_subtask' || (a.type === 'update_task' && a.estimateMin)
+            ? ({ ...a, by: 'ai' } as AssistantAction)
+            : a
+        ),
+      };
       const fresh2 = result.actions.map(a =>
         // 保险：AI 把 DDL / 作业 / 考试这类记成了重要事件 → 改回 DDL 任务
         a.type === 'add_event' && DDL_LIKE.test(String((a as any).title || ''))
@@ -1083,7 +1091,9 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
   // 直接改方案里某一项的耗能 / 时长，并刷新说明和预览
   const editAction = (i: number, patch: Record<string, unknown>) => {
     if (!proposal || !state) return;
-    const actions = proposal.actions.map((a, j) => (j === i ? ({ ...a, ...patch } as AssistantAction) : a));
+    // 你在方案里亲手改了时长：这个预估算你的
+    const p2 = 'estimateMin' in patch || 'steps' in patch ? { ...patch, by: 'me' } : patch;
+    const actions = proposal.actions.map((a, j) => (j === i ? ({ ...a, ...p2 } as AssistantAction) : a));
     const { changes } = applyActions(state, actions);
     setProposal({ ...proposal, actions, changes });
   };
