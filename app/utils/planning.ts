@@ -373,6 +373,8 @@ export type PlanTask = {
   running?: boolean;
   /** 任务类型（学习复习 / 写作 / 编程…）：AI 建任务时给，用户可以改；没有就按标题猜 */
   kind?: string;
+  /** 明确度：clear = 有可数的终点；open = 做到够好为止；没有就按标题和类型猜 */
+  clarity?: 'clear' | 'open';
   /** 预估是谁给的：ai = AI 估的；没有 = 用户自己 */
   estimateBy?: 'ai' | 'me';
   /** 不算进时长统计（用户排除 / 离谱值没确认） */

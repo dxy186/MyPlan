@@ -2,7 +2,7 @@
  * 📋 全部任务：唯一的一份任务列表（按目标分组），可以筛选、勾完成、改时长耗能、开始计时、加任务。
  * 所有改动都会从现在起重新排程，今天页 / 日历 / AI 看到的都是同一份。
  */
-import { EstTask, EstimateModel, TASK_KINDS, TaskKind, kindOf, predictTask } from '@/app/utils/estimate-model';
+import { CLARITY_CN, Clarity, EstTask, EstimateModel, KIND_HINT, TASK_KINDS, TaskKind, clarityOf, kindOf, predictTask } from '@/app/utils/estimate-model';
 import { announceDeleted, snapshotBeforeDelete } from '@/components/assistant/undo';
 import DateField from '@/components/ui/DateField';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -284,7 +284,8 @@ function TaskEditor({
   const [startDate, setStartDate] = useState(task.notBefore ?? '');
   const [startTime, setStartTime] = useState(task.startMin !== undefined ? minutesToHM(task.startMin) : '');
   const [kind, setKind] = useState<TaskKind>(kindOf(task));
-  const pred = model && Number(minutes) >= 5 ? predictTask({ ...task, kind, estimateMin: Number(minutes) } as EstTask, model, speedOverride) : null;
+  const [clarity, setClarity] = useState<Clarity>(clarityOf(task));
+  const pred = model && Number(minutes) >= 5 ? predictTask({ ...task, kind, clarity, energyCost: cost, estimateMin: Number(minutes) } as EstTask, model, speedOverride) : null;
   const dueOk = normDate(due) !== null;
   const startOk = normDate(startDate) !== null && normTime(startTime) !== null;
   // 保存并重排；keepOpen = 按回车 / 点日历时自动保存，编辑框不关
@@ -335,11 +336,12 @@ function TaskEditor({
         ))}
       </View>
       <View style={styles.row}>
-        <Text style={styles.lbl}>类型</Text>
+        <Text style={styles.lbl}>在做什么</Text>
         {TASK_KINDS.map(k => (
           <TouchableOpacity
             key={k}
             style={[styles.chip, kind === k && styles.chipBlue]}
+            accessibilityLabel={KIND_HINT[k]}
             onPress={() => {
               setKind(k);
               onSave({ type: 'update_task', taskId: task.id, kind: k }, true);
@@ -348,7 +350,21 @@ function TaskEditor({
             <Text style={[styles.chipText, kind === k && styles.chipTextOn]}>{k}</Text>
           </TouchableOpacity>
         ))}
+        <Text style={styles.lbl}>　终点</Text>
+        {(['clear', 'open'] as Clarity[]).map(c => (
+          <TouchableOpacity
+            key={c}
+            style={[styles.chip, clarity === c && styles.chipBlue]}
+            onPress={() => {
+              setClarity(c);
+              onSave({ type: 'update_task', taskId: task.id, open: c === 'open' }, true);
+            }}
+          >
+            <Text style={[styles.chipText, clarity === c && styles.chipTextOn]}>{c === 'clear' ? '明确（能数完）' : '开放（做到够好）'}</Text>
+          </TouchableOpacity>
+        ))}
       </View>
+      <Text style={styles.hint}>{kind}：{KIND_HINT[kind]}　·　{CLARITY_CN[clarity]}{pred?.novel ? '　·　🆕 以前没做过类似的' : ''}</Text>
       {pred && !task.exact && pred.p50 !== Number(minutes) ? (
         <Text style={styles.hint}>
           📏 按你的历史速度：一般约 {pred.p50} 分钟，不顺的话约 {pred.p80} 分钟（{pred.how}）。排程按「一般」排，检查截止按「不顺」。
