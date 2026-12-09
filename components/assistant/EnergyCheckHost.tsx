@@ -86,6 +86,19 @@ async function nextScheduleFollow(): Promise<Follow | null> {
   if (!w || w.date !== today) w = { date: today, items: [], asked: [] };
   const sch = await loadJSON<ScheduleResult | null>(KEYS.schedule, null);
   const cur = nowMin();
+  const st = await loadPlanState();
+  const alive = new Map(allTasks(st.goals).map(r => [r.task.id, r.task]));
+  // 还没开始的段：以现在的排程为准（任务删了、改了时间、挪了位置，旧的时间就不再问）
+  const curKeys = new Set(
+    (sch?.items ?? []).filter(i => i.date === today && i.type === 'task' && i.taskId).map(i => `${i.taskId}|${i.startMin}|${i.endMin}`)
+  );
+  w.items = w.items.filter(x => {
+    const t = alive.get(x.taskId);
+    // 任务已经删掉 / 变成了父任务（拆开了）：不问
+    if (!t || t.split) return false;
+    if (x.startMin > cur && !curKeys.has(`${x.taskId}|${x.startMin}|${x.endMin}`)) return false;
+    return true;
+  });
   // 记下今天还没结束的段（之后重排会把错过的段挪走，所以要提前记住它原来的时间）
   for (const i of sch?.items ?? []) {
     if (i.date !== today || i.type !== 'task' || !i.taskId || i.endMin <= cur) continue;
@@ -95,7 +108,6 @@ async function nextScheduleFollow(): Promise<Follow | null> {
   await saveJSON(WATCH_KEY, w);
 
   const timer = await loadGapTimer();
-  const st = await loadPlanState();
   const doneIds = new Set(allTasks(st.goals).filter(r => r.task.done).map(r => r.task.id));
   const logs = await loadJSON<TimeLog[]>(KEYS.timeLogs, []);
   const loggedNear = (it: WatchItem) =>
@@ -152,6 +164,20 @@ export default function EnergyCheckHost() {
   const [spent, setSpent] = useState<number | undefined>();
   const [fatigue, setFatigue] = useState<number | undefined>();
   const [focus, setFocus] = useState<number | undefined>();
+
+  // 正在问的任务被删掉了：弹窗直接关掉
+  useEffect(() => {
+    if (!f) return;
+    const on = async () => {
+      const st = await loadPlanState();
+      if (!allTasks(st.goals).some(r => r.task.id === f.taskId) && modeRef.current === 'follow') {
+        setMode(null);
+        setF(null);
+      }
+    };
+    window.addEventListener('myplan:data-changed', on);
+    return () => window.removeEventListener('myplan:data-changed', on);
+  }, [f]);
 
   const openFollow = (x: Follow) => {
     setF(x);
