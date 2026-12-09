@@ -3,59 +3,68 @@
  *
  * 骨架是参考类预测（Kahneman / Flyvbjerg）：把任务归到「估错方式相似」的一类，
  * 用这一类过去的实际偏差来校准。参考类由两个维度切出来：
- *   - 认知动作：输入（学 / 读 / 听）、练习（刷题 / 作业 / 背）、产出（写 / 做 PPT）、
- *     解决问题（编程 / debug / 想方案）、执行（整理 / 杂事 / 交东西）
+ *   - 布鲁姆认知层级（AI 判断，你可以改）：记忆 → 理解 → 应用 → 分析 → 评价 → 创造；
+ *     不怎么需要动脑的整理 / 杂事 / 交东西算「执行」
  *   - 明确度：明确（有可数的终点）/ 开放（做到「够好」为止）
- * 在这之上叠几个从你数据里学的修正（研究上低估最严重的情况 + 深度工作）：
+ * 在这之上叠几个从你数据里学的修正（研究上低估最严重的情况）：
  *   - 第一次做（以前没做完过类似的）
  *   - 规模（预估越长，往往低估越多）：按「预估每翻一倍」算
- *   - 耗能高（深度工作，被打断后重新进入的成本高）
  *   - AI 估的（和你自己估的偏差常常不一样）
- * 布鲁姆的「动脑深浅」不让你手动选，用「开放 + 耗能高」近似。
+ * 耗能（高 / 中 / 低）不参与估时：它管的是「什么时候做、一天放多少」，和动脑层级不是一回事
+ * （背 200 个单词是记忆层级但很累，随手写个想法是创造层级但不累）。
  *
  * 统计做法：
  *   - 在对数尺度上算「实际 ÷ 最初预估」（慢 2 倍和快一半对称）
- *   - 分层收缩：每一格向同一认知动作靠拢，认知动作向整体靠拢，整体向「刚好准」靠拢；
- *     各个修正也向 1 靠拢（岭回归），样本少时自动回到 1，并且都有上下限
+ *   - 分层收缩：每一格向同一层级靠拢，层级向整体靠拢，整体向「刚好准」靠拢；
+ *     修正项向 1 靠拢（岭回归），样本少时自动回到 1，并且都有上下限
  *   - 越近的数据越重要：60 天前的样本权重减半
  *   - 波动分明确 / 开放两档；给一般（P50）和不顺（P80）
- *   - 能数页 / 题 / 字的，按你同类任务的每页 / 每题用时算，和倍数法按样本多少加权合起来
+ *   - 能数页 / 题 / 字的，按你同层级任务的每页 / 每题用时算，和倍数法按样本多少加权合起来
  *   - 离谱值（>3 倍或 <1/3）你确认了才计入
  */
 import { PlanTask, TimeLog } from './planning';
 
-export const TASK_KINDS = ['输入', '练习', '产出', '解决问题', '执行'] as const;
+export const TASK_KINDS = ['记忆', '理解', '应用', '分析', '评价', '创造', '执行'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
 export type Clarity = 'clear' | 'open';
 export const CLARITY_CN: Record<Clarity, string> = { clear: '明确', open: '开放' };
+/** 每一层在做什么（给 AI 判断用，也显示给你看） */
 export const KIND_HINT: Record<TaskKind, string> = {
-  输入: '学习、阅读、听课、看课件',
-  练习: '刷题、作业、背诵、练琴、考试',
-  产出: '写作、做 PPT、设计、准备展示',
-  解决问题: '编程、debug、想方案、研究问题',
-  执行: '整理、杂事、交东西、回消息',
+  记忆: '记住、背下来、能复述：背单词、背公式、记概念、默写',
+  理解: '弄懂意思、能用自己的话讲：学课件、听课、读教材 / 文献、预习',
+  应用: '用学过的方法做题或照着步骤做：刷题、写作业、练琴、按教程操作、考试',
+  分析: '拆开看结构和关系、找原因：分析数据、写实验结果分析、比较几个理论、debug 找原因',
+  评价: '按标准判断好坏并给理由：写评论 / 审稿、批改、权衡方案、复盘、辩论立场',
+  创造: '做出新的东西：写论文 / 文章、做 PPT、设计方案、写代码实现功能、做作品',
+  执行: '基本不用动脑：整理、交东西、回消息、买东西、打印、杂事',
 };
 
-/** 旧版 7 类 → 新的认知动作 */
+/** 旧版分类 → 布鲁姆层级（只在 AI 还没判断过时临时用） */
 const LEGACY: Record<string, TaskKind> = {
-  学习复习: '输入',
-  阅读: '输入',
-  作业练习: '练习',
-  写作: '产出',
-  编程: '解决问题',
+  学习复习: '理解',
+  阅读: '理解',
+  作业练习: '应用',
+  写作: '创造',
+  编程: '创造',
   整理杂事: '执行',
+  输入: '理解',
+  练习: '应用',
+  产出: '创造',
+  解决问题: '分析',
 };
 
 const KIND_RULES: [TaskKind, RegExp][] = [
-  ['解决问题', /代码|编程|程序|debug|调试|开发|实现|bug|接口|脚本|部署|想方案|方案设计|排查|研究.{0,3}问题/i],
   ['执行', /^(交|提交|上传|打印|缴费|报名|预约)|整理|收拾|回复|邮件|消息|买|取快递|打扫|洗/],
-  ['练习', /作业|习题|练习|刷题|题目|做题|真题|quiz|homework|assignment|背|默写|单词|错题|练琴|练字|考试|测验|模考/i],
-  ['产出', /写|报告|论文|作文|文章|初稿|改稿|润色|大纲|骨架|演讲稿|essay|做.{0,3}(ppt|PPT|海报|视频)|准备.{0,6}(pre|PPT|ppt|展示|演讲)|设计|剪辑/i],
-  ['输入', /学|复习|课件|lecture|笔记|网课|听课|预习|看.{0,4}(ppt|PPT|课|书|论文|视频)|读|阅读|文献|reading/i],
+  ['记忆', /背|默写|单词|记忆|记住|闪卡|anki/i],
+  ['评价', /评价|评论|审稿|批改|评审|review|复盘|辩论|权衡|比较.{0,4}方案/i],
+  ['分析', /分析|debug|调试|排查|找原因|数据处理|结果讨论|对比|比较/i],
+  ['创造', /写|报告|论文|作文|文章|初稿|改稿|润色|大纲|骨架|演讲稿|essay|做.{0,3}(ppt|PPT|海报|视频)|准备.{0,6}(pre|PPT|ppt|展示|演讲)|设计|剪辑|开发|实现|编程|代码|创作/i],
+  ['应用', /作业|习题|练习|刷.{0,6}题|道题|题目|做题|真题|quiz|homework|assignment|错题|练琴|练字|考试|测验|模考|实验/i],
+  ['理解', /学|复习|课件|lecture|笔记|网课|听课|预习|看.{0,4}(ppt|PPT|课|书|论文|视频)|读|阅读|文献|reading/i],
   ['执行', /交|提交|上传|打印/],
 ];
 
-/** 只看标题猜认知动作（兜底用）；猜不出返回 null */
+/** 只看标题猜层级（AI 还没判断时兜底）；猜不出返回 null */
 export function guessKindOrNull(title: string): TaskKind | null {
   for (const [k, re] of KIND_RULES) if (re.test(title.trim())) return k;
   return null;
@@ -77,13 +86,13 @@ export function kindOf(t: Pick<PlanTask, 'title'> & { kind?: string }): TaskKind
   return normalizeKind(t.kind) ?? guessKind(t.title);
 }
 
-/** 明确度：自己设了就用；没设时——能数出页 / 题 / 字的、练习、执行算明确，产出 / 解决问题算开放，输入看有没有「弄懂 / 研究」 */
+/** 明确度：自己设了就用；没设时——能数出页 / 题 / 字的算明确，分析 / 评价 / 创造算开放，理解看有没有「弄懂 / 研究」 */
 export function clarityOf(t: Pick<PlanTask, 'title'> & { kind?: string; clarity?: string }): Clarity {
   if (t.clarity === 'clear' || t.clarity === 'open') return t.clarity;
   if (unitsOf(t.title)) return 'clear';
   const k = kindOf(t);
-  if (k === '产出' || k === '解决问题') return 'open';
-  if (k === '输入' && /理解|弄懂|研究|探索|了解/.test(t.title)) return 'open';
+  if (k === '分析' || k === '评价' || k === '创造') return 'open';
+  if (k === '理解' && /弄懂|研究|探索|深入/.test(t.title)) return 'open';
   return 'clear';
 }
 
@@ -165,7 +174,6 @@ export type Sample = {
   clarity: Clarity;
   by: 'ai' | 'me';
   novel: boolean;
-  deep: boolean;
   est: number;
   actual: number;
   ratio: number;
@@ -186,7 +194,7 @@ function fullTitle(t: EstTask, byId: Map<string, EstTask>) {
   return p ? `${p.title} ${t.title}` : t.title;
 }
 
-/** 在 before 之前有没有做完过类似的（同一认知动作、标题相似） */
+/** 在 before 之前有没有做完过类似的（同一层级、标题相似） */
 function hasDoneSimilar(t: EstTask, tasks: EstTask[], byId: Map<string, EstTask>, before?: string) {
   const me = fullTitle(t, byId);
   const k = kindOf(t);
@@ -228,7 +236,6 @@ export function collectSamples(tasks: EstTask[], logs: TimeLog[]): Sample[] {
       clarity: clarityOf(t),
       by: t.estimateBy === 'ai' ? 'ai' : 'me',
       novel: !hasDoneSimilar(t, tasks, byId, fs ?? doneAt),
-      deep: t.energyCost === 'high',
       est,
       actual,
       ratio,
@@ -247,39 +254,36 @@ export function collectSamples(tasks: EstTask[], logs: TimeLog[]): Sample[] {
 // ---------------------------------------------------------------------------
 const HALF_LIFE_DAYS = 60;
 const K_GLOBAL = 2; // 整体向「刚好准」靠拢（相当于 2 个虚拟样本）
-const K_KIND = 3; // 认知动作向整体靠拢
-const K_CELL = 3; // 每一格（动作 × 明确度）向认知动作靠拢
+const K_KIND = 3; // 层级向整体靠拢
+const K_CELL = 3; // 每一格（层级 × 明确度）向层级靠拢
 const K_UNIT = 2; // 单位法权重 n/(n+2)
 const LAMBDA = 3; // 修正项的岭惩罚（向 1 靠拢）
 const Z80 = 0.8416;
 const SIGMA_PRIOR: Record<Clarity, number> = { clear: 0.3, open: 0.5 };
 const CLARITIES: Clarity[] = ['clear', 'open'];
 
-export type Cov = 'novel' | 'scale' | 'deep' | 'ai';
-const COVS: Cov[] = ['novel', 'scale', 'deep', 'ai'];
+export type Cov = 'novel' | 'scale' | 'ai';
+const COVS: Cov[] = ['novel', 'scale', 'ai'];
 /** 修正项的上下限（乘数） */
 const COV_BOUNDS: Record<Cov, [number, number]> = {
   novel: [0.8, 1.8],
   scale: [0.85, 1.3], // 预估每翻一倍
-  deep: [0.8, 1.5],
   ai: [0.6, 1.8],
 };
 export const COV_CN: Record<Cov, string> = {
   novel: '第一次做',
   scale: '规模（预估每翻一倍）',
-  deep: '耗能高（深度工作）',
   ai: 'AI 估的',
 };
 
 type Feat = { kind: TaskKind; clarity: Clarity; z: Record<Cov, number> };
-function featuresOf(s: { kind: TaskKind; clarity: Clarity; novel: boolean; deep: boolean; by: 'ai' | 'me'; est: number }): Feat {
+function featuresOf(s: { kind: TaskKind; clarity: Clarity; novel: boolean; by: 'ai' | 'me'; est: number }): Feat {
   return {
     kind: s.kind,
     clarity: s.clarity,
     z: {
       novel: s.novel ? 1 : 0,
       scale: Math.log2(Math.max(10, s.est) / 60),
-      deep: s.deep ? 1 : 0,
       ai: s.by === 'ai' ? 1 : 0,
     },
   };
@@ -293,7 +297,7 @@ export type EstimateModel = {
   global: number;
   sigma: Record<Clarity, number>;
   cells: CellStat[];
-  /** 每个认知动作（两档明确度合起来）：给习惯档案 / AI 看 */
+  /** 每个层级（两档明确度合起来）：给习惯档案 / AI 看 */
   kinds: { kind: TaskKind; n: number; p50: number; p80: number }[];
   covs: CovStat[];
   units: UnitStat[];
@@ -324,7 +328,7 @@ export function buildModel(tasks: EstTask[], logs: TimeLog[], now = new Date()):
   const used = samples.filter(s => !s.excluded);
   const xs = used.map(s => ({ s, f: featuresOf(s), x: Math.log(s.ratio), w: weightOf(s.doneAt, now) }));
 
-  const b: Record<Cov, number> = { novel: 0, scale: 0, deep: 0, ai: 0 };
+  const b: Record<Cov, number> = { novel: 0, scale: 0, ai: 0 };
   let muG = 0;
   const muK: Record<string, number> = {};
   const muC: Record<string, number> = {};
@@ -392,7 +396,7 @@ export function buildModel(tasks: EstTask[], logs: TimeLog[], now = new Date()):
     factor: r2(Math.exp(b[c])),
   }));
 
-  // 单位速度：同一认知动作 + 同单位
+  // 单位速度：同一层级 + 同单位
   const units: UnitStat[] = [];
   const ukey = new Map<string, { kind: TaskKind; unit: Units['unit']; v: { x: number; w: number }[] }>();
   for (const { s, w } of xs) {
@@ -454,7 +458,7 @@ export function predictTask(t: EstTask, m: EstimateModel, override?: number): Pr
   const byId = new Map(m.tasks.map(x => [x.id, x]));
   if (!byId.has(t.id)) byId.set(t.id, t);
   const novel = !hasDoneSimilar(t, m.tasks, byId);
-  const f = featuresOf({ kind, clarity, novel, deep: t.energyCost === 'high', by: t.estimateBy === 'ai' ? 'ai' : 'me', est });
+  const f = featuresOf({ kind, clarity, novel, by: t.estimateBy === 'ai' ? 'ai' : 'me', est });
   const mu = (m.mu.cell[cellKey(kind, clarity)] ?? 0) + COVS.reduce((a, c) => a + m.mu.b[c] * f.z[c], 0);
   const ratio = clampRatio(Math.exp(mu));
   let logP50 = Math.log(est * ratio);
