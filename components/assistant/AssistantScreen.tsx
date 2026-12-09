@@ -44,7 +44,7 @@ import { PriDot } from '@/components/data/priority';
 import WeeklyCard from './WeeklyCard';
 import { EnergyQuick, EveningCard, MorningCard, NowNextCard } from './FollowUp';
 import { ASK_AI_EVENT, askAi, openAi, takePendingAsk, takePendingPrefill } from './ask-bridge';
-import { DATA_CHANGED_EVENT, openBreakdown } from './breakdown';
+import { BREAKDOWN_EVENT, BreakdownStep, DATA_CHANGED_EVENT, openBreakdown, requestBreakdown, takePendingBreakdown } from './breakdown';
 import { parseDdlLine } from '@/components/data/quick-parse';
 import ChatThread, { ChatMsg } from './ChatThread';
 import { chatPersonaPrompt, loadPersona } from './coach';
@@ -559,8 +559,11 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
     };
   }, []);
 
+  const histRef = useRef<Msg[]>([]);
+  histRef.current = history;
   const saveHistory = (h: Msg[]) => {
     const trimmed = capHistory(h);
+    histRef.current = trimmed;
     setHistory(trimmed);
     void AsyncStorage.setItem(ASSISTANT_HISTORY_KEY, JSON.stringify(trimmed));
   };
@@ -626,6 +629,82 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
     return true;
   };
 
+  // ---------- 「🧩 帮我拆」：在对话里进行 ----------
+  const md = (d?: string) => (d ? `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}` : '');
+  /** 拆好的步骤做成一个方案（和平时的方案一样：每格能改，点确认才生效） */
+  const showBreakdownProposal = async (taskId: string, steps: BreakdownStep[], summary: string | undefined, base: Msg[]) => {
+    const fresh = await loadPlanState();
+    setState(fresh);
+    const action = {
+      type: 'split_task' as const,
+      taskId,
+      steps: steps.map(st => ({ title: st.title, estimateMin: st.estimateMin, energyCost: st.energyCost, date: st.date, note: st.note })),
+      by: 'ai' as const,
+    } as AssistantAction;
+    const { next, changes } = applyActions(fresh, [action]);
+    let reply = summary?.trim() || `拆成了 ${steps.length} 步，第一步很小，现在就能开始。`;
+    try {
+      const sum = scheduleSummary(fresh, next, [action]);
+      if (sum) reply += `\n\n${sum}`;
+    } catch {}
+    reply += '\n👉 每一步都能在下面直接改，满意就点「确认」；想调整也可以接着跟我说，比如「第二步放到周五」。';
+    saveHistory([...base, { role: 'assistant', content: reply, at: new Date().toISOString(), proposal: 'pending' }]);
+    setProposal({ reply, actions: [action], changes, enabled: changes.map(c => c.ok) });
+  };
+  const startBreakdown = async (taskId: string) => {
+    const fresh = await loadPlanState();
+    const t = allTasks(fresh.goals).find(r => r.task.id === taskId)?.task;
+    if (!t) return;
+    setError('');
+    const userMsg: Msg = { role: 'user', content: `🧩 帮我拆：${t.title}${t.due ? `（${md(t.due)} 截止）` : ''}`, at: new Date().toISOString() };
+    const h1 = [...markPending(histRef.current, 'dismissed'), userMsg];
+    saveHistory(h1);
+    setProposal(null);
+    setLoading(true);
+    try {
+      const r = await requestBreakdown(taskId);
+      if (r.questions?.length) {
+        const qs = r.questions;
+        const content = [
+          `好呀，我们来拆「${t.title}」${t.due ? `（${md(t.due)} 截止）` : ''}。先问你${qs.length > 1 ? '两' : '一'}个问题，拆得会更准：`,
+          ...qs.map((q, i) => `${qs.length > 1 ? `${i + 1}. ` : ''}${q}`),
+          '直接在下面回答就好，几个字也行；不想答就点「跳过，直接拆」。',
+        ].join('\n');
+        saveHistory([...h1, { role: 'assistant', content, at: new Date().toISOString(), options: ['跳过，直接拆'], breakdownFor: taskId, breakdownQs: qs }]);
+      } else {
+        await showBreakdownProposal(taskId, r.steps ?? [], r.summary, h1);
+      }
+    } catch (e: any) {
+      const msg = e?.message || String(e);
+      setError(/key|Key|密钥|401/.test(msg) ? '还没有配置 AI Key：到「⚙️ 设置 → 🤖 AI」填入 API Key。' : msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+  /** 回答了拆分前的问题：拿去拆 */
+  const answerBreakdown = async (q: Msg, text: string) => {
+    const taskId = q.breakdownFor as string;
+    setInput('');
+    setError('');
+    const h1 = [...histRef.current, { role: 'user' as const, content: text, at: new Date().toISOString() }];
+    if (/^(算了|不拆了|取消|先不拆)/.test(text)) {
+      saveHistory([...h1, { role: 'assistant', content: '好，那先不拆了，想拆的时候再叫我。', at: new Date().toISOString() }]);
+      return;
+    }
+    saveHistory(h1);
+    setLoading(true);
+    try {
+      const skip = /^跳过|直接拆/.test(text);
+      const qs = q.breakdownQs ?? [];
+      const r = await requestBreakdown(taskId, [{ q: qs.join('；') || '补充说明', a: skip ? '' : text }]);
+      await showBreakdownProposal(taskId, r.steps ?? [], r.summary, h1);
+    } catch (e: any) {
+      setError(e?.message || String(e));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const send = async (raw?: string) => {
     // 记住 AI 最后一次给的原始 JSON（里面可能有追问的选项 ask.options）
     let lastParsed: unknown = null;
@@ -641,6 +720,12 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
       (raw ?? input).trim() ||
       (pics.length ? '这是任务要求的截图，帮我拆成子任务并排进日程。' : ds.length ? '根据这份文档帮我分析一下要做什么，拆成任务排进日程。' : '');
     if (!text || loading || !state) return;
+    // 上一条是「帮我拆」时 AI 问的问题：这句就是回答，拿去拆
+    const lastMsg = histRef.current[histRef.current.length - 1];
+    if (lastMsg?.role === 'assistant' && lastMsg.breakdownFor && !pics.length && !ds.length) {
+      await answerBreakdown(lastMsg, text);
+      return;
+    }
     setError('');
     setInput('');
     const q = raw === undefined ? quote : null;
@@ -1008,6 +1093,8 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
     askedRef.current = true;
     // 别的页面交过来的话：只在 AI 页取走（发送 / 填进输入框）
     if (mode === 'ai') {
+      const bd = takePendingBreakdown();
+      if (bd) startBreakdown(bd);
       const pendingAsk = takePendingAsk();
       if (pendingAsk) send(pendingAsk);
       const pre = takePendingPrefill();
@@ -1032,7 +1119,17 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
         }
       }, 80);
     window.addEventListener(ASK_AI_EVENT, on);
-    return () => window.removeEventListener(ASK_AI_EVENT, on);
+    // 已经在 AI 页时点了「🧩 帮我拆」
+    const onBd = () =>
+      setTimeout(() => {
+        const id = takePendingBreakdown();
+        if (id) startBreakdown(id);
+      }, 80);
+    window.addEventListener(BREAKDOWN_EVENT, onBd);
+    return () => {
+      window.removeEventListener(ASK_AI_EVENT, on);
+      window.removeEventListener(BREAKDOWN_EVENT, onBd);
+    };
   });
 
   const confirm = async () => {

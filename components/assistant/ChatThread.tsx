@@ -24,6 +24,9 @@ export type ChatMsg = {
   docs?: { name: string; label: string; text: string }[];
   /** AI 追问时给的选项：点一下就当成回答发出去 */
   options?: string[];
+  /** 「帮我拆」时 AI 先问的问题：下一句回答会拿去拆这个任务 */
+  breakdownFor?: string;
+  breakdownQs?: string[];
 };
 
 const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
