@@ -1,45 +1,90 @@
 /**
  * 时长预估模型：从你自己做完的任务里学「这类事你实际要多久」。
  *
- * 1. 分类：任务自己的 kind（AI 建任务时给、你可以改）→ 没有就按标题关键词兜底。
- * 2. 倍数：每个做完的任务记一个「实际 ÷ 最初预估」，在对数尺度上算（耗时偏差是右偏的，
- *    慢 2 倍和快一半是对称的）。
- *    - 整体倍数先向 1 靠拢，再算每一类；样本少的类向整体靠拢（越多越信自己这一类）。
- *    - 你估的和 AI 估的分开校准（两边偏差常常不一样）。
- *    - 越近的数据越重要：60 天前的样本权重减半。
- * 3. 范围：给一般情况（P50）和不顺的情况（P80）。排日程用 P50，检查能不能赶上截止用 P80。
- * 4. 按单位算：标题里能数出「第 1–8 页」「20 道题」「3000 字」的，按你同类任务的
- *    每页 / 每题 / 每千字用时来算，和倍数法按样本多少加权合起来。
- * 5. 数据质量：实际 / 预估超过 3 倍或不到 1/3 的先不计入（常见原因：忘了停表、没计时就打勾），
- *    你确认「确实这么久」才算；你也可以手动把任何一条排除。
- * 6. 时段：样本够多（≥30）以后，看看「在哪个时段开工」会不会让你变快 / 变慢（只给你和 AI 参考）。
+ * 骨架是参考类预测（Kahneman / Flyvbjerg）：把任务归到「估错方式相似」的一类，
+ * 用这一类过去的实际偏差来校准。参考类由两个维度切出来：
+ *   - 认知动作：输入（学 / 读 / 听）、练习（刷题 / 作业 / 背）、产出（写 / 做 PPT）、
+ *     解决问题（编程 / debug / 想方案）、执行（整理 / 杂事 / 交东西）
+ *   - 明确度：明确（有可数的终点）/ 开放（做到「够好」为止）
+ * 在这之上叠几个从你数据里学的修正（研究上低估最严重的情况 + 深度工作）：
+ *   - 第一次做（以前没做完过类似的）
+ *   - 规模（预估越长，往往低估越多）：按「预估每翻一倍」算
+ *   - 耗能高（深度工作，被打断后重新进入的成本高）
+ *   - AI 估的（和你自己估的偏差常常不一样）
+ * 布鲁姆的「动脑深浅」不让你手动选，用「开放 + 耗能高」近似。
+ *
+ * 统计做法：
+ *   - 在对数尺度上算「实际 ÷ 最初预估」（慢 2 倍和快一半对称）
+ *   - 分层收缩：每一格向同一认知动作靠拢，认知动作向整体靠拢，整体向「刚好准」靠拢；
+ *     各个修正也向 1 靠拢（岭回归），样本少时自动回到 1，并且都有上下限
+ *   - 越近的数据越重要：60 天前的样本权重减半
+ *   - 波动分明确 / 开放两档；给一般（P50）和不顺（P80）
+ *   - 能数页 / 题 / 字的，按你同类任务的每页 / 每题用时算，和倍数法按样本多少加权合起来
+ *   - 离谱值（>3 倍或 <1/3）你确认了才计入
  */
 import { PlanTask, TimeLog } from './planning';
 
-export const TASK_KINDS = ['学习复习', '写作', '编程', '阅读', '作业练习', '整理杂事', '其他'] as const;
+export const TASK_KINDS = ['输入', '练习', '产出', '解决问题', '执行'] as const;
 export type TaskKind = (typeof TASK_KINDS)[number];
+export type Clarity = 'clear' | 'open';
+export const CLARITY_CN: Record<Clarity, string> = { clear: '明确', open: '开放' };
+export const KIND_HINT: Record<TaskKind, string> = {
+  输入: '学习、阅读、听课、看课件',
+  练习: '刷题、作业、背诵、练琴、考试',
+  产出: '写作、做 PPT、设计、准备展示',
+  解决问题: '编程、debug、想方案、研究问题',
+  执行: '整理、杂事、交东西、回消息',
+};
+
+/** 旧版 7 类 → 新的认知动作 */
+const LEGACY: Record<string, TaskKind> = {
+  学习复习: '输入',
+  阅读: '输入',
+  作业练习: '练习',
+  写作: '产出',
+  编程: '解决问题',
+  整理杂事: '执行',
+};
 
 const KIND_RULES: [TaskKind, RegExp][] = [
-  ['编程', /代码|编程|程序|debug|调试|开发|实现|bug|接口|脚本|部署/i],
-  ['作业练习', /作业|习题|练习|刷题|题目|做题|真题|quiz|homework|assignment/i],
-  ['学习复习', /学|复习|背|记忆|单词|默写|考前|错题|课件|lecture|笔记|网课|听课|预习|看.{0,4}(ppt|PPT|课)/i],
-  ['写作', /写|报告|论文|作文|文章|初稿|改稿|润色|大纲|骨架|演讲稿|essay|做.{0,3}(ppt|PPT)|准备.{0,6}(pre|PPT|ppt|展示)/i],
-  ['阅读', /读|阅读|文献|看书|看论文|reading/i],
-  ['整理杂事', /整理|收拾|回复|邮件|消息|买|取|交|打印|报名|缴费|洗|打扫|预约/],
+  ['解决问题', /代码|编程|程序|debug|调试|开发|实现|bug|接口|脚本|部署|想方案|方案设计|排查|研究.{0,3}问题/i],
+  ['执行', /^(交|提交|上传|打印|缴费|报名|预约)|整理|收拾|回复|邮件|消息|买|取快递|打扫|洗/],
+  ['练习', /作业|习题|练习|刷题|题目|做题|真题|quiz|homework|assignment|背|默写|单词|错题|练琴|练字|考试|测验|模考/i],
+  ['产出', /写|报告|论文|作文|文章|初稿|改稿|润色|大纲|骨架|演讲稿|essay|做.{0,3}(ppt|PPT|海报|视频)|准备.{0,6}(pre|PPT|ppt|展示|演讲)|设计|剪辑/i],
+  ['输入', /学|复习|课件|lecture|笔记|网课|听课|预习|看.{0,4}(ppt|PPT|课|书|论文|视频)|读|阅读|文献|reading/i],
+  ['执行', /交|提交|上传|打印/],
 ];
 
-/** 只看标题猜类型（兜底用） */
+/** 只看标题猜认知动作（兜底用）；猜不出返回 null */
+export function guessKindOrNull(title: string): TaskKind | null {
+  for (const [k, re] of KIND_RULES) if (re.test(title.trim())) return k;
+  return null;
+}
 export function guessKind(title: string): TaskKind {
-  for (const [k, re] of KIND_RULES) if (re.test(title)) return k;
-  return '其他';
+  return guessKindOrNull(title) ?? '执行';
+}
+
+export function normalizeKind(x: unknown): TaskKind | undefined {
+  if (typeof x !== 'string') return undefined;
+  if ((TASK_KINDS as readonly string[]).includes(x)) return x as TaskKind;
+  return LEGACY[x];
+}
+export function isKind(x: unknown): boolean {
+  return normalizeKind(x) !== undefined;
 }
 
 export function kindOf(t: Pick<PlanTask, 'title'> & { kind?: string }): TaskKind {
-  return (TASK_KINDS as readonly string[]).includes(t.kind ?? '') ? (t.kind as TaskKind) : guessKind(t.title);
+  return normalizeKind(t.kind) ?? guessKind(t.title);
 }
 
-export function isKind(x: unknown): x is TaskKind {
-  return typeof x === 'string' && (TASK_KINDS as readonly string[]).includes(x);
+/** 明确度：自己设了就用；没设时——能数出页 / 题 / 字的、练习、执行算明确，产出 / 解决问题算开放，输入看有没有「弄懂 / 研究」 */
+export function clarityOf(t: Pick<PlanTask, 'title'> & { kind?: string; clarity?: string }): Clarity {
+  if (t.clarity === 'clear' || t.clarity === 'open') return t.clarity;
+  if (unitsOf(t.title)) return 'clear';
+  const k = kindOf(t);
+  if (k === '产出' || k === '解决问题') return 'open';
+  if (k === '输入' && /理解|弄懂|研究|探索|了解/.test(t.title)) return 'open';
+  return 'clear';
 }
 
 // ---------------------------------------------------------------------------
@@ -53,7 +98,6 @@ export function unitsOf(title: string): Units | null {
   const t = title;
   const unitName = (u: string): Units['unit'] | null =>
     /页|p|slide/i.test(u) ? '页' : /题|道/.test(u) ? '题' : /章|节|课|讲|单元|lecture/i.test(u) ? '章' : null;
-  // 第 1–8 页 / 1-8页 / p1-8
   let m = t.match(/(?:第\s*|p)?(\d+)\s*[-–—~～到至]\s*(\d+)\s*(页|p|题|道|章|节|课|讲|单元)?/i);
   if (m) {
     const a = Number(m[1]);
@@ -61,13 +105,11 @@ export function unitsOf(title: string): Units | null {
     const u = m[3] ? unitName(m[3]) : /页|ppt|slide|课件/i.test(t) ? '页' : null;
     if (u && b >= a && b - a < 500) return { n: b - a + 1, unit: u };
   }
-  // 3000 字 / 3k 字
   m = t.match(/(\d+(?:\.\d+)?)\s*(k|千)?\s*字/i);
   if (m) {
     const n = Number(m[1]) * (m[2] ? 1000 : 1);
     if (n >= 100) return { n: Math.round((n / 1000) * 10) / 10, unit: '千字' };
   }
-  // 49 页 / 20 道题 / 3 章
   m = t.match(/(?<![A-Za-z\d])(\d+|[一二两三四五六七八九十])\s*(页|道题|道|题|章|节|讲|单元)/);
   if (m) {
     const n = num(m[1]);
@@ -78,38 +120,89 @@ export function unitsOf(title: string): Units | null {
 }
 
 // ---------------------------------------------------------------------------
+// 「做过类似的吗」：去掉页码 / 数字 / 标点后，标题的二字片段重合度
+// ---------------------------------------------------------------------------
+function stem(title: string) {
+  return title
+    .replace(/第?\s*\d+\s*[-–—~～到至]\s*\d+\s*(页|题|道|章|节|课|讲)?/g, '')
+    .replace(/\d+(\.\d+)?/g, '')
+    .replace(/[\s，,。.、:：（）()【】「」"'!！?？~～—–\-#*]/g, '')
+    .toLowerCase();
+}
+function bigrams(s: string) {
+  const out = new Set<string>();
+  for (let i = 0; i < s.length - 1; i++) out.add(s.slice(i, i + 2));
+  if (s.length === 1) out.add(s);
+  return out;
+}
+export function similarTitles(a: string, b: string) {
+  const x = stem(a);
+  const y = stem(b);
+  if (x.length < 2 || y.length < 2) return false;
+  if (x.includes(y) || y.includes(x)) return true;
+  const A = bigrams(x);
+  const B = bigrams(y);
+  let inter = 0;
+  for (const g of A) if (B.has(g)) inter++;
+  return inter / (A.size + B.size - inter) >= 0.4;
+}
+
+// ---------------------------------------------------------------------------
 // 样本
 // ---------------------------------------------------------------------------
+export type EstTask = PlanTask & {
+  kind?: string;
+  clarity?: string;
+  estimateBy?: 'ai' | 'me';
+  statsExcluded?: boolean;
+  statsConfirmed?: boolean;
+};
+
 export type Sample = {
   taskId: string;
   title: string;
   kind: TaskKind;
+  clarity: Clarity;
   by: 'ai' | 'me';
+  novel: boolean;
+  deep: boolean;
   est: number;
   actual: number;
   ratio: number;
   doneAt: string;
-  /** 开工的时段（第一次计时的开始时间） */
   startHour?: number;
   units?: Units | null;
-  /** 不计入统计（离谱值没确认 / 你手动排除） */
   excluded: boolean;
-  /** 离谱值（>3 倍或 <1/3） */
   outlier: boolean;
-};
-
-export type EstTask = PlanTask & {
-  kind?: string;
-  estimateBy?: 'ai' | 'me';
-  statsExcluded?: boolean;
-  statsConfirmed?: boolean;
 };
 
 export function isOutlier(ratio: number) {
   return ratio > 3 || ratio < 1 / 3;
 }
 
+/** 子任务标题常常只有「第 9–16 页」：带上父任务标题再比 */
+function fullTitle(t: EstTask, byId: Map<string, EstTask>) {
+  const p = t.parentId ? byId.get(t.parentId) : undefined;
+  return p ? `${p.title} ${t.title}` : t.title;
+}
+
+/** 在 before 之前有没有做完过类似的（同一认知动作、标题相似） */
+function hasDoneSimilar(t: EstTask, tasks: EstTask[], byId: Map<string, EstTask>, before?: string) {
+  const me = fullTitle(t, byId);
+  const k = kindOf(t);
+  return tasks.some(
+    o =>
+      o.id !== t.id &&
+      o.done &&
+      !o.split &&
+      (!before || (o.doneAt ?? o.createdAt) < before) &&
+      kindOf(o) === k &&
+      similarTitles(fullTitle(o, byId), me)
+  );
+}
+
 export function collectSamples(tasks: EstTask[], logs: TimeLog[]): Sample[] {
+  const byId = new Map(tasks.map(t => [t.id, t]));
   const spent = new Map<string, number>();
   const firstStart = new Map<string, string>();
   for (const l of logs) {
@@ -127,17 +220,21 @@ export function collectSamples(tasks: EstTask[], logs: TimeLog[]): Sample[] {
     const ratio = actual / est;
     const outlier = isOutlier(ratio);
     const fs = firstStart.get(t.id);
+    const doneAt = t.doneAt ?? t.createdAt;
     out.push({
       taskId: t.id,
       title: t.title,
       kind: kindOf(t),
+      clarity: clarityOf(t),
       by: t.estimateBy === 'ai' ? 'ai' : 'me',
+      novel: !hasDoneSimilar(t, tasks, byId, fs ?? doneAt),
+      deep: t.energyCost === 'high',
       est,
       actual,
       ratio,
-      doneAt: t.doneAt ?? t.createdAt,
+      doneAt,
       startHour: fs ? new Date(fs).getHours() : undefined,
-      units: unitsOf(t.title),
+      units: unitsOf(t.title) ?? unitsOf(fullTitle(t, byId)),
       outlier,
       excluded: !!t.statsExcluded || (outlier && !t.statsConfirmed),
     });
@@ -149,31 +246,66 @@ export function collectSamples(tasks: EstTask[], logs: TimeLog[]): Sample[] {
 // 模型
 // ---------------------------------------------------------------------------
 const HALF_LIFE_DAYS = 60;
-const K_GLOBAL = 2; // 整体倍数向 1 靠拢的强度（相当于 2 个「刚好准」的虚拟样本）
-const K_KIND = 3; // 每一类向整体靠拢的强度
-const K_BY = 3; // 你 / AI 的偏差向 0 靠拢的强度
-const K_UNIT = 2; // 单位法和倍数法的混合：单位样本 n 个时权重 n/(n+2)
+const K_GLOBAL = 2; // 整体向「刚好准」靠拢（相当于 2 个虚拟样本）
+const K_KIND = 3; // 认知动作向整体靠拢
+const K_CELL = 3; // 每一格（动作 × 明确度）向认知动作靠拢
+const K_UNIT = 2; // 单位法权重 n/(n+2)
+const LAMBDA = 3; // 修正项的岭惩罚（向 1 靠拢）
 const Z80 = 0.8416;
+const SIGMA_PRIOR: Record<Clarity, number> = { clear: 0.3, open: 0.5 };
+const CLARITIES: Clarity[] = ['clear', 'open'];
 
-export type KindStat = { kind: TaskKind; n: number; p50: number; p80: number };
+export type Cov = 'novel' | 'scale' | 'deep' | 'ai';
+const COVS: Cov[] = ['novel', 'scale', 'deep', 'ai'];
+/** 修正项的上下限（乘数） */
+const COV_BOUNDS: Record<Cov, [number, number]> = {
+  novel: [0.8, 1.8],
+  scale: [0.85, 1.3], // 预估每翻一倍
+  deep: [0.8, 1.5],
+  ai: [0.6, 1.8],
+};
+export const COV_CN: Record<Cov, string> = {
+  novel: '第一次做',
+  scale: '规模（预估每翻一倍）',
+  deep: '耗能高（深度工作）',
+  ai: 'AI 估的',
+};
+
+type Feat = { kind: TaskKind; clarity: Clarity; z: Record<Cov, number> };
+function featuresOf(s: { kind: TaskKind; clarity: Clarity; novel: boolean; deep: boolean; by: 'ai' | 'me'; est: number }): Feat {
+  return {
+    kind: s.kind,
+    clarity: s.clarity,
+    z: {
+      novel: s.novel ? 1 : 0,
+      scale: Math.log2(Math.max(10, s.est) / 60),
+      deep: s.deep ? 1 : 0,
+      ai: s.by === 'ai' ? 1 : 0,
+    },
+  };
+}
+
+export type CellStat = { kind: TaskKind; clarity: Clarity; n: number; p50: number; p80: number };
+export type CovStat = { key: Cov; name: string; n: number; factor: number };
 export type UnitStat = { kind: TaskKind; unit: Units['unit']; n: number; minPerUnit: number };
 export type EstimateModel = {
   n: number;
-  /** 整体倍数（P50） */
   global: number;
-  sigma: number;
-  kinds: KindStat[];
-  /** 你估的 / AI 估的，相对同类平均要再乘的倍数 */
-  by: { ai: { n: number; factor: number }; me: { n: number; factor: number } };
+  sigma: Record<Clarity, number>;
+  cells: CellStat[];
+  /** 每个认知动作（两档明确度合起来）：给习惯档案 / AI 看 */
+  kinds: { kind: TaskKind; n: number; p50: number; p80: number }[];
+  covs: CovStat[];
   units: UnitStat[];
-  /** 开工时段 → 相对平均的倍数（样本 ≥30 才有） */
   slots: { label: string; n: number; factor: number }[];
   samples: Sample[];
-  muKind: Record<string, number>;
-  muBy: { ai: number; me: number };
+  /** 内部参数 */
+  mu: { global: number; kind: Record<string, number>; cell: Record<string, number>; b: Record<Cov, number> };
+  tasks: EstTask[];
 };
 
 const r2 = (x: number) => Math.round(x * 100) / 100;
+const cellKey = (k: string, c: string) => `${k}|${c}`;
 
 function weightOf(doneAt: string, now: Date) {
   const ms = new Date(doneAt).getTime();
@@ -182,47 +314,85 @@ function weightOf(doneAt: string, now: Date) {
   return Math.pow(0.5, age / HALF_LIFE_DAYS);
 }
 
+const clampB = (c: Cov, b: number) => {
+  const [lo, hi] = COV_BOUNDS[c];
+  return Math.min(Math.log(hi), Math.max(Math.log(lo), b));
+};
+
 export function buildModel(tasks: EstTask[], logs: TimeLog[], now = new Date()): EstimateModel {
   const samples = collectSamples(tasks, logs);
   const used = samples.filter(s => !s.excluded);
-  const xs = used.map(s => ({ s, x: Math.log(s.ratio), w: weightOf(s.doneAt, now) }));
-  const sw = xs.reduce((a, b) => a + b.w, 0);
-  const muG = xs.reduce((a, b) => a + b.w * b.x, 0) / (sw + K_GLOBAL);
+  const xs = used.map(s => ({ s, f: featuresOf(s), x: Math.log(s.ratio), w: weightOf(s.doneAt, now) }));
 
-  const muKind: Record<string, number> = {};
-  const kinds: KindStat[] = [];
+  const b: Record<Cov, number> = { novel: 0, scale: 0, deep: 0, ai: 0 };
+  let muG = 0;
+  const muK: Record<string, number> = {};
+  const muC: Record<string, number> = {};
   for (const k of TASK_KINDS) {
-    const g = xs.filter(v => v.s.kind === k);
-    const w = g.reduce((a, b) => a + b.w, 0);
-    muKind[k] = (g.reduce((a, b) => a + b.w * b.x, 0) + K_KIND * muG) / (w + K_KIND);
+    muK[k] = 0;
+    for (const c of CLARITIES) muC[cellKey(k, c)] = 0;
+  }
+  const covPart = (f: Feat) => COVS.reduce((a, c) => a + b[c] * f.z[c], 0);
+
+  // 交替估计：先算分层均值（扣掉修正项），再算修正项（扣掉分层均值）
+  for (let it = 0; it < (xs.length ? 8 : 0); it++) {
+    const y = xs.map(v => ({ ...v, y: v.x - covPart(v.f) }));
+    const sw = y.reduce((a, v) => a + v.w, 0);
+    muG = y.reduce((a, v) => a + v.w * v.y, 0) / (sw + K_GLOBAL);
+    for (const k of TASK_KINDS) {
+      const g = y.filter(v => v.f.kind === k);
+      muK[k] = (g.reduce((a, v) => a + v.w * v.y, 0) + K_KIND * muG) / (g.reduce((a, v) => a + v.w, 0) + K_KIND);
+      for (const c of CLARITIES) {
+        const h = g.filter(v => v.f.clarity === c);
+        muC[cellKey(k, c)] = (h.reduce((a, v) => a + v.w * v.y, 0) + K_CELL * muK[k]) / (h.reduce((a, v) => a + v.w, 0) + K_CELL);
+      }
+    }
+    for (const c of COVS) {
+      let nume = 0;
+      let den = LAMBDA;
+      for (const v of xs) {
+        const z = v.f.z[c];
+        if (!z) continue;
+        const partial = v.x - muC[cellKey(v.f.kind, v.f.clarity)] - COVS.reduce((a, o) => (o === c ? a : a + b[o] * v.f.z[o]), 0);
+        nume += v.w * partial * z;
+        den += v.w * z * z;
+      }
+      b[c] = clampB(c, nume / den);
+    }
   }
 
-  // 你 / AI：在「同类平均」之上的偏差
-  const muBy = { ai: 0, me: 0 };
-  const byN = { ai: 0, me: 0 };
-  for (const who of ['ai', 'me'] as const) {
-    const g = xs.filter(v => v.s.by === who);
-    byN[who] = g.length;
-    const w = g.reduce((a, b) => a + b.w, 0);
-    muBy[who] = g.reduce((a, b) => a + b.w * (b.x - muKind[b.s.kind]), 0) / (w + K_BY);
+  // 波动：明确 / 开放分开，样本少时向先验靠拢
+  const sigma = { ...SIGMA_PRIOR };
+  for (const c of CLARITIES) {
+    const g = xs.filter(v => v.f.clarity === c);
+    if (!g.length) continue;
+    const sw = g.reduce((a, v) => a + v.w, 0);
+    const v2 = g.reduce((a, v) => a + v.w * (v.x - muC[cellKey(v.f.kind, c)] - covPart(v.f)) ** 2, 0) / Math.max(1e-9, sw);
+    const n = g.length;
+    sigma[c] = Math.round(Math.max(0.15, Math.sqrt((v2 * n + SIGMA_PRIOR[c] ** 2 * 4) / (n + 4))) * 100) / 100;
   }
 
-  // 波动：残差的加权标准差（样本少时用 0.4，最低 0.15）
-  let sigma = 0.4;
-  if (xs.length >= 4) {
-    const v = xs.reduce((a, b) => a + b.w * (b.x - muKind[b.s.kind] - muBy[b.s.by]) ** 2, 0) / Math.max(1e-9, sw);
-    const n = xs.length;
-    // 样本少时向 0.4 靠拢
-    sigma = Math.max(0.15, Math.sqrt((v * n + 0.16 * 4) / (n + 4)));
-  }
-
+  const cells: CellStat[] = [];
+  const kinds: EstimateModel['kinds'] = [];
   for (const k of TASK_KINDS) {
-    const n = xs.filter(v => v.s.kind === k).length;
-    if (!n) continue;
-    kinds.push({ kind: k, n, p50: r2(Math.exp(muKind[k])), p80: r2(Math.exp(muKind[k] + Z80 * sigma)) });
+    const nk = xs.filter(v => v.f.kind === k).length;
+    if (nk) kinds.push({ kind: k, n: nk, p50: r2(Math.exp(muK[k])), p80: r2(Math.exp(muK[k] + Z80 * ((sigma.clear + sigma.open) / 2))) });
+    for (const c of CLARITIES) {
+      const n = xs.filter(v => v.f.kind === k && v.f.clarity === c).length;
+      if (!n) continue;
+      const m = muC[cellKey(k, c)];
+      cells.push({ kind: k, clarity: c, n, p50: r2(Math.exp(m)), p80: r2(Math.exp(m + Z80 * sigma[c])) });
+    }
   }
 
-  // 单位速度：同类 + 同单位，对数平均的「分钟 / 单位」
+  const covs: CovStat[] = COVS.map(c => ({
+    key: c,
+    name: COV_CN[c],
+    n: xs.filter(v => (c === 'scale' ? Math.abs(v.f.z.scale) >= 0.5 : v.f.z[c] !== 0)).length,
+    factor: r2(Math.exp(b[c])),
+  }));
+
+  // 单位速度：同一认知动作 + 同单位
   const units: UnitStat[] = [];
   const ukey = new Map<string, { kind: TaskKind; unit: Units['unit']; v: { x: number; w: number }[] }>();
   for (const { s, w } of xs) {
@@ -233,18 +403,18 @@ export function buildModel(tasks: EstTask[], logs: TimeLog[], now = new Date()):
     ukey.set(key, g);
   }
   for (const g of ukey.values()) {
-    const w = g.v.reduce((a, b) => a + b.w, 0);
-    units.push({ kind: g.kind, unit: g.unit, n: g.v.length, minPerUnit: Math.round(Math.exp(g.v.reduce((a, b) => a + b.w * b.x, 0) / w) * 10) / 10 });
+    const w = g.v.reduce((a, v) => a + v.w, 0);
+    units.push({ kind: g.kind, unit: g.unit, n: g.v.length, minPerUnit: Math.round(Math.exp(g.v.reduce((a, v) => a + v.w * v.x, 0) / w) * 10) / 10 });
   }
 
-  // 时段（只做参考）
+  // 开工时段（只做参考）
   const slots: EstimateModel['slots'] = [];
   if (xs.length >= 30) {
     const slotOf = (h: number) => (h >= 5 && h < 12 ? '上午' : h >= 12 && h < 18 ? '下午' : '晚上');
     for (const label of ['上午', '下午', '晚上']) {
       const g = xs.filter(v => v.s.startHour !== undefined && slotOf(v.s.startHour) === label);
       if (g.length < 5) continue;
-      const res = g.reduce((acc, v) => acc + (v.x - muKind[v.s.kind] - muBy[v.s.by]), 0) / (g.length + 3);
+      const res = g.reduce((acc, v) => acc + (v.x - muC[cellKey(v.f.kind, v.f.clarity)] - covPart(v.f)), 0) / (g.length + 3);
       slots.push({ label, n: g.length, factor: r2(Math.exp(res)) });
     }
   }
@@ -252,20 +422,21 @@ export function buildModel(tasks: EstTask[], logs: TimeLog[], now = new Date()):
   return {
     n: used.length,
     global: r2(Math.exp(muG)),
-    sigma: Math.round(sigma * 100) / 100,
+    sigma,
+    cells,
     kinds,
-    by: { ai: { n: byN.ai, factor: r2(Math.exp(muBy.ai)) }, me: { n: byN.me, factor: r2(Math.exp(muBy.me)) } },
+    covs,
     units,
     slots,
     samples,
-    muKind,
-    muBy,
+    mu: { global: muG, kind: muK, cell: muC, b },
+    tasks,
   };
 }
 
-const clampRatio = (x: number) => Math.min(2.5, Math.max(0.5, x));
+const clampRatio = (x: number) => Math.min(3, Math.max(0.5, x));
 
-export type Prediction = { p50: number; p80: number; how: string };
+export type Prediction = { p50: number; p80: number; how: string; novel: boolean };
 
 /**
  * 这个任务一共大概要多久（分钟，含已经做了的部分）。
@@ -273,38 +444,50 @@ export type Prediction = { p50: number; p80: number; how: string };
  */
 export function predictTask(t: EstTask, m: EstimateModel, override?: number): Prediction {
   const est = Math.max(5, t.estimateMin);
-  if (t.exact) return { p50: est, p80: est, how: '你给的时长' };
+  const clarity = clarityOf(t);
+  if (t.exact) return { p50: est, p80: est, how: '你给的时长', novel: false };
   if (override && override > 0) {
     const v = Math.max(5, Math.round(est * override));
-    return { p50: v, p80: Math.round(v * Math.exp(Z80 * m.sigma)), how: `手动系数 ×${override}` };
+    return { p50: v, p80: Math.round(v * Math.exp(Z80 * m.sigma[clarity])), how: `手动系数 ×${override}`, novel: false };
   }
   const kind = kindOf(t);
-  const by: 'ai' | 'me' = t.estimateBy === 'ai' ? 'ai' : 'me';
-  const mu = (m.muKind[kind] ?? 0) + (m.muBy[by] ?? 0);
-  let logP50 = Math.log(est) + Math.log(clampRatio(Math.exp(mu)));
-  let how = m.n ? `${kind} ×${r2(clampRatio(Math.exp(mu)))}` : '还没有数据，按预估';
-  const u = unitsOf(t.title);
-  const us = u ? m.units.find(x => x.kind === kind && x.unit === u.unit) : undefined;
-  if (u && us && us.n >= 1) {
-    const w = us.n / (us.n + K_UNIT);
-    const byUnit = Math.log(Math.max(5, u.n * us.minPerUnit));
-    logP50 = w * byUnit + (1 - w) * logP50;
-    how = `${u.n}${u.unit} × ${us.minPerUnit} 分钟/${u.unit}（${us.n} 个样本）和倍数法合算`;
+  const byId = new Map(m.tasks.map(x => [x.id, x]));
+  if (!byId.has(t.id)) byId.set(t.id, t);
+  const novel = !hasDoneSimilar(t, m.tasks, byId);
+  const f = featuresOf({ kind, clarity, novel, deep: t.energyCost === 'high', by: t.estimateBy === 'ai' ? 'ai' : 'me', est });
+  const mu = (m.mu.cell[cellKey(kind, clarity)] ?? 0) + COVS.reduce((a, c) => a + m.mu.b[c] * f.z[c], 0);
+  const ratio = clampRatio(Math.exp(mu));
+  let logP50 = Math.log(est * ratio);
+  const bits = [`${kind}·${CLARITY_CN[clarity]}`];
+  for (const c of COVS) {
+    const fac = Math.exp(m.mu.b[c] * f.z[c]);
+    if (Math.abs(fac - 1) >= 0.05) bits.push(`${c === 'scale' ? '规模' : COV_CN[c]} ×${r2(fac)}`);
   }
+  let how = m.n ? `${bits.join('，')} → ×${r2(ratio)}` : `${bits[0]}，还没有数据，按预估`;
+  const u = unitsOf(t.title) ?? unitsOf(fullTitle(t, byId));
+  const us = u ? m.units.find(x => x.kind === kind && x.unit === u.unit) : undefined;
+  if (u && us) {
+    const w = us.n / (us.n + K_UNIT);
+    logP50 = w * Math.log(Math.max(5, u.n * us.minPerUnit)) + (1 - w) * logP50;
+    how += `；并按 ${u.n}${u.unit} × ${us.minPerUnit} 分钟/${u.unit}（${us.n} 个样本）合算`;
+  }
+  // 第一次做的，不顺那一档再放宽一点（不确定性更大）
+  const sig = m.sigma[clarity] * (novel ? 1.25 : 1);
   const p50 = Math.max(5, Math.round(Math.exp(logP50)));
-  return { p50, p80: Math.max(p50, Math.round(Math.exp(logP50 + Z80 * m.sigma))), how };
+  return { p50, p80: Math.max(p50, Math.round(Math.exp(logP50 + Z80 * sig))), how, novel };
 }
 
 /** 给 AI 看的几行 */
 export function modelForAi(m: EstimateModel): string[] {
   const out: string[] = [];
   if (!m.n) return out;
-  out.push(`时长统计：${m.n} 个做完的任务，整体实际 ≈ 预估 × ${m.global}，波动 σ=${m.sigma}（App 排程时已自动按这些校准，你给的 estimateMin 写「正常估计」就好，不要自己再乘）`);
-  const ks = m.kinds.filter(k => k.n >= 2).map(k => `${k.kind} ×${k.p50}（不顺 ×${k.p80}，${k.n} 个）`);
-  if (ks.length) out.push(`各类型：${ks.join('；')}`);
+  out.push(`时长统计：${m.n} 个做完的任务，整体实际 ≈ 预估 × ${m.global}（App 排程时已经按下面这些自动校准，你给 estimateMin 写「正常估计」就好，不要自己再乘）`);
+  const cs = m.cells.filter(c => c.n >= 2).map(c => `${c.kind}·${CLARITY_CN[c.clarity]} ×${c.p50}（不顺 ×${c.p80}，${c.n} 个）`);
+  if (cs.length) out.push(`各类：${cs.join('；')}`);
+  const cv = m.covs.filter(c => c.n >= 2 && Math.abs(c.factor - 1) >= 0.08).map(c => `${c.name} ×${c.factor}（${c.n} 个）`);
+  if (cv.length) out.push(`修正：${cv.join('；')}`);
   const us = m.units.filter(u => u.n >= 2).map(u => `${u.kind}约 ${u.minPerUnit} 分钟/${u.unit}（${u.n} 个）`);
   if (us.length) out.push(`按单位：${us.join('；')}（App 已自动用上，标题写清页数 / 题数就行）`);
-  if (m.by.ai.n >= 3) out.push(`AI 估的时长：实际 ≈ 同类平均 × ${m.by.ai.factor}（${m.by.ai.n} 个）`);
   if (m.slots.length) out.push(`开工时段：${m.slots.map(s => `${s.label} ×${s.factor}`).join('、')}（>1 = 这个时段做同样的事更慢）`);
   return out;
 }

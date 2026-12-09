@@ -28,8 +28,8 @@ import {
   saveJSON,
   todayStr,
 } from '@/app/utils/planning';
-import { commitState, loadPlanState, setStatsIncluded, setTaskKind } from '@/components/assistant/plan-store';
-import { EstTask, TASK_KINDS, buildModel } from '@/app/utils/estimate-model';
+import { commitState, loadPlanState, setStatsIncluded, setTaskClarity, setTaskKind } from '@/components/assistant/plan-store';
+import { CLARITY_CN, EstTask, TASK_KINDS, buildModel } from '@/app/utils/estimate-model';
 import { loadScheduleSettings, saveScheduleSettings } from '@/components/data/settings';
 
 const CATEGORY_COLOR: Record<TimeLog['category'], string> = {
@@ -187,29 +187,39 @@ export default function TimeLogPanel() {
       <View style={styles.card}>
         <Text style={styles.cardTitle}>📏 你的时长规律</Text>
         <Text style={styles.subText}>
-          从做完的任务里算「实际 ÷ 最初预估」：样本少的类型向整体靠拢，越近的数据越重要（60 天前的算一半），离谱的（3 倍以上 / 1/3 以下）你确认了才算。
-          排程按「一般」排，检查截止按「不顺」（你最慢的那 20% 情况）。
+          参考类预测：按「在做什么 × 终点明确不明确」分组，看你每组实际是预估的几倍；再叠上第一次做、规模、耗能高、AI 估的这几个修正。
+          样本少的组先参考整体，越近的数据越重要（60 天前的算一半），离谱的（3 倍以上 / 1/3 以下）你确认了才算。排程按「一般」排，检查截止按「不顺」（你最慢的那 20% 情况）。
         </Text>
         {model.n === 0 ? (
           <Text style={styles.empty}>还没有能用的样本：做完任务前点 ▶ 计时，或打勾后在右下角补一下大概用了多久。</Text>
         ) : (
           <>
             <View style={styles.tRow}>
-              <Text style={[styles.tCell, styles.tHead, { flex: 1.4 }]}>类型</Text>
+              <Text style={[styles.tCell, styles.tHead, { flex: 1.6 }]}>在做什么 · 终点</Text>
               <Text style={[styles.tCell, styles.tHead]}>样本</Text>
               <Text style={[styles.tCell, styles.tHead]}>一般</Text>
               <Text style={[styles.tCell, styles.tHead]}>不顺</Text>
             </View>
-            {model.kinds.map(k => (
-              <View key={k.kind} style={styles.tRow}>
-                <Text style={[styles.tCell, { flex: 1.4 }]}>{k.kind}</Text>
-                <Text style={styles.tCell}>{k.n}</Text>
-                <Text style={[styles.tCell, { color: k.p50 > 1.15 ? '#C62828' : k.p50 < 0.87 ? '#2E7D32' : '#283147' }]}>×{k.p50}</Text>
-                <Text style={styles.tCell}>×{k.p80}</Text>
+            {model.cells.map(c => (
+              <View key={c.kind + c.clarity} style={styles.tRow}>
+                <Text style={[styles.tCell, { flex: 1.6 }]}>
+                  {c.kind} · {CLARITY_CN[c.clarity]}
+                </Text>
+                <Text style={styles.tCell}>{c.n}</Text>
+                <Text style={[styles.tCell, { color: c.p50 > 1.15 ? '#C62828' : c.p50 < 0.87 ? '#2E7D32' : '#283147' }]}>×{c.p50}</Text>
+                <Text style={styles.tCell}>×{c.p80}</Text>
               </View>
             ))}
-            <Text style={styles.subText}>
-              整体 ×{model.global} · 波动 σ {model.sigma}　|　你估的 ×{model.by.me.factor}（{model.by.me.n} 个）· AI 估的 ×{model.by.ai.factor}（{model.by.ai.n} 个）
+            <Text style={[styles.label, { marginTop: 12 }]}>修正（样本少时接近 ×1）</Text>
+            {model.covs.map(c => (
+              <View key={c.key} style={styles.tRow}>
+                <Text style={[styles.tCell, { flex: 2.6 }]}>{c.name}</Text>
+                <Text style={styles.tCell}>{c.n} 个</Text>
+                <Text style={[styles.tCell, { color: c.factor > 1.1 ? '#C62828' : c.factor < 0.9 ? '#2E7D32' : '#283147' }]}>×{c.factor}</Text>
+              </View>
+            ))}
+            <Text style={[styles.subText, { marginTop: 8 }]}>
+              整体 ×{model.global} · 波动：明确 σ {model.sigma.clear}、开放 σ {model.sigma.open}（越大越难估准）
             </Text>
             {model.units.length ? (
               <Text style={styles.subText}>按单位：{model.units.map(u => `${u.kind} ${u.minPerUnit} 分钟/${u.unit}（${u.n} 个）`).join('；')}</Text>
@@ -234,11 +244,15 @@ export default function TimeLogPanel() {
                     </Text>
                     <Text style={styles.logDetail}>
                       {s.doneAt.slice(5, 10)} · 预估 {s.est} → 实际 {s.actual} 分（×{Math.round(s.ratio * 100) / 100}）· {s.by === 'ai' ? 'AI 估的' : '你估的'}
+                      {s.novel ? ' · 🆕 第一次' : ''}
+                      {s.deep ? ' · 耗能高' : ''}
                       {s.units ? ` · ${s.units.n}${s.units.unit}（${Math.round((s.actual / s.units.n) * 10) / 10} 分/${s.units.unit}）` : ''}
                     </Text>
                   </View>
                   <TouchableOpacity style={styles.kindChip} onPress={() => setKindPick(kindPick === s.taskId ? null : s.taskId)}>
-                    <Text style={styles.kindChipText}>{s.kind} ▾</Text>
+                    <Text style={styles.kindChipText}>
+                      {s.kind}·{CLARITY_CN[s.clarity]} ▾
+                    </Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={[styles.kindChip, s.excluded ? null : styles.inclOn]}
@@ -257,7 +271,6 @@ export default function TimeLogPanel() {
                         key={k}
                         style={[styles.chip, s.kind === k && styles.chipActive]}
                         onPress={async () => {
-                          setKindPick(null);
                           await setTaskKind(s.taskId, k);
                           await reloadGoals();
                         }}
@@ -265,6 +278,22 @@ export default function TimeLogPanel() {
                         <Text style={[styles.chipText, s.kind === k && styles.chipTextActive]}>{k}</Text>
                       </TouchableOpacity>
                     ))}
+                    <Text style={styles.subText}>　|　</Text>
+                    {(['clear', 'open'] as const).map(c => (
+                      <TouchableOpacity
+                        key={c}
+                        style={[styles.chip, s.clarity === c && styles.chipActive]}
+                        onPress={async () => {
+                          await setTaskClarity(s.taskId, c);
+                          await reloadGoals();
+                        }}
+                      >
+                        <Text style={[styles.chipText, s.clarity === c && styles.chipTextActive]}>{CLARITY_CN[c]}</Text>
+                      </TouchableOpacity>
+                    ))}
+                    <TouchableOpacity onPress={() => setKindPick(null)}>
+                      <Text style={styles.tip}>　收起</Text>
+                    </TouchableOpacity>
                   </View>
                 )}
               </View>
