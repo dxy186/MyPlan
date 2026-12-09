@@ -17,9 +17,12 @@ export default function ClassifyHost() {
     };
     const on = () => schedule(3000);
     schedule(6000);
+    // 失败的过几分钟自动再试
+    const iv = setInterval(() => schedule(0), 3 * 60000);
     window.addEventListener('myplan:data-changed', on);
     return () => {
       alive = false;
+      clearInterval(iv);
       if (timer) clearTimeout(timer);
       window.removeEventListener('myplan:data-changed', on);
     };
