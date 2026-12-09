@@ -10,9 +10,13 @@ import { KEYS, PlanTask, TimeLog, loadJSON } from '@/app/utils/planning';
 
 import { allTasks, commitState, loadPlanState } from './plan-store';
 
-const MAX_PER_CALL = 25;
-/** 这次打开 App 里已经试过的（失败的不反复请求） */
-const tried = new Set<string>();
+const MAX_PER_CALL = 12;
+/** 这次打开 App 里试过但没判断成的：几次失败后就不再请求（隔一会儿再试） */
+const tried = new Map<string, { n: number; at: number }>();
+const canTry = (id: string, now = Date.now()) => {
+  const t = tried.get(id);
+  return !t || (t.n < 3 && now - t.at > 2 * 60000);
+};
 let busy = false;
 
 /** 要判断的：还没人定过层级的未完成任务，以及最近 120 天做完、有计时的（统计要用） */
@@ -22,7 +26,7 @@ export function pendingForClassify(tasks: PlanTask[], logs: TimeLog[], now = new
   return tasks.filter(
     t =>
       !t.kindBy &&
-      !tried.has(t.id) &&
+      canTry(t.id) &&
       t.title.trim() &&
       (!t.done || (timed.has(t.id) && (t.doneAt ?? t.createdAt) >= since))
   );
@@ -45,23 +49,28 @@ export async function runClassify(): Promise<number> {
     const titleOf = new Map(refs.map(r => [r.task.id, r.task.title]));
     const todo = pendingForClassify(refs.map(r => r.task), await loadJSON<TimeLog[]>(KEYS.timeLogs, [])).slice(0, MAX_PER_CALL);
     if (!todo.length) return 0;
-    todo.forEach(t => tried.add(t.id));
-    const lines = todo.map(t => {
+    const now = Date.now();
+    todo.forEach(t => tried.set(t.id, { n: (tried.get(t.id)?.n ?? 0) + 1, at: now }));
+    // 用序号代替长 id，AI 不容易抄错
+    const lines = todo.map((t, i) => {
       const p = t.parentId ? titleOf.get(t.parentId) : undefined;
-      return `${t.id} | ${p ? `${p} › ` : ''}${t.title}${t.note ? `（${t.note.slice(0, 40)}）` : ''}`;
+      return `${i + 1} | ${p ? `${p} › ` : ''}${t.title}${t.note ? `（${t.note.slice(0, 40)}）` : ''}`;
     });
     const raw = await callChatJSON<{ items?: { id?: string; kind?: string; open?: boolean }[] }>(
       [
         { role: 'system', content: CLASSIFY_PROMPT },
-        { role: 'user', content: `任务（id | 名称）：\n${lines.join('\n')}` },
+        { role: 'user', content: `任务（序号 | 名称），id 填序号：\n${lines.join('\n')}` },
       ],
       { model: cfg.model }
     );
     const got = new Map<string, { kind: string; open?: boolean }>();
     for (const it of raw?.items ?? []) {
       const k = normalizeKind(it?.kind);
-      if (it?.id && k) got.set(String(it.id), { kind: k, open: typeof it.open === 'boolean' ? it.open : undefined });
+      const idx = Number(String(it?.id ?? '').replace(/\D/g, '')) - 1;
+      const t = todo[idx];
+      if (t && k) got.set(t.id, { kind: k, open: typeof it.open === 'boolean' ? it.open : undefined });
     }
+    if (!got.size) console.warn('[MyPlan] 判断认知层级：AI 没给出能用的结果', raw);
     if (!got.size) return 0;
     // 重新读一次：判断期间你可能改过任务
     const fresh = await loadPlanState();
@@ -71,12 +80,14 @@ export async function runClassify(): Promise<number> {
       if (!g || r.task.kindBy) continue;
       r.task.kind = g.kind;
       r.task.kindBy = 'ai';
+      tried.delete(r.task.id);
       if (g.open !== undefined && !r.task.clarity) r.task.clarity = g.open ? 'open' : 'clear';
       n++;
     }
     if (n) await commitState(fresh);
     return n;
-  } catch {
+  } catch (e) {
+    console.warn('[MyPlan] 判断认知层级失败，过一会儿再试', e);
     return 0;
   } finally {
     busy = false;
