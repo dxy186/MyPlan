@@ -410,6 +410,22 @@ function PersonaCard() {
           />
         </>
       )}
+      {p.id !== 'coach' ? (
+        <>
+          <Text style={[styles.label, { width: 'auto', marginTop: 10 }]}>参考台词（可选）</Text>
+          <Text style={styles.muted}>把你整理的她说过的话贴在这里，一行一句就行。只存在这台设备上，AI 用来体会她的语气和口癖，回复时会结合你的事情重新写，不会整句照搬。</Text>
+          <TextInput
+            style={[styles.input, { minHeight: 120, textAlignVertical: 'top', marginTop: 6 }]}
+            multiline
+            value={p.refLines ?? ''}
+            onChangeText={v => setP({ ...p, refLines: v })}
+            onBlur={() => savePersona(p)}
+            placeholder="一行一句，最多用前 4000 字"
+            placeholderTextColor="#aaa"
+          />
+          {p.refLines?.trim() ? <Text style={styles.muted}>已填 {p.refLines.trim().split(/\n+/).length} 行 · {p.refLines.trim().length} 字</Text> : null}
+        </>
+      ) : null}
       <View style={[styles.row, { marginTop: 8 }]}>
         <TouchableOpacity style={[styles.btnGhost, busy && styles.disabled]} disabled={busy} onPress={tryOne}>
           <Text style={styles.btnGhostText}>{busy ? '正在想…' : '🎧 试一句看看'}</Text>
