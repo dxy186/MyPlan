@@ -129,6 +129,11 @@ export async function listModels(id: ProviderId, profile: AiProfile): Promise<st
 export type ContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string; detail?: 'low' | 'high' | 'auto' } };
 export type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string | ContentPart[] };
 
+/** 是不是会先思考再回答的推理模型 */
+export function isReasoningModel(model?: string): boolean {
+  return /reason|(^|[-/])r1\b|thinking|(^|[-/])o[134](-|$)|qwq/i.test(model || '');
+}
+
 export async function callChat(
   messages: ChatMessage[],
   opts?: { temperature?: number; maxTokens?: number; model?: string; extra?: Record<string, unknown>; config?: AiConfig }
@@ -142,8 +147,11 @@ export async function callChat(
     JSON.stringify({
       model: opts?.model || cfg.model,
       messages,
-      temperature: opts?.temperature ?? 0.7,
-      max_tokens: opts?.maxTokens ?? 4000,
+      // 推理模型（deepseek-reasoner、o1/o3、R1、*-thinking）：先想再答，想的过程也算在 max_tokens 里，
+      // 所以给大一点，免得想完就没地方写答案；它们也不支持 temperature
+      ...(isReasoningModel(opts?.model || cfg.model)
+        ? { max_tokens: Math.max(opts?.maxTokens ?? 4000, 20000) }
+        : { temperature: opts?.temperature ?? 0.7, max_tokens: opts?.maxTokens ?? 4000 }),
       ...(opts?.extra ?? {}),
     })
   );
