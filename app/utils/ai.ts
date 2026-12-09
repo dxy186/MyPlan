@@ -10,7 +10,7 @@ import { KEYS, loadJSON, saveJSON } from './planning';
 
 import { PROVIDERS, ProviderId, modelsUrlOf, providerOf } from './ai-providers';
 
-export type AiProfile = { apiUrl: string; apiKey: string; model: string; visionModel: string };
+export type AiProfile = { apiUrl: string; apiKey: string; model: string; visionModel: string; planModel?: string };
 
 export type AiConfig = {
   provider: ProviderId;
@@ -19,6 +19,8 @@ export type AiConfig = {
   model: string;
   /** 看图用的模型（要支持图片输入） */
   visionModel?: string;
+  /** 排程 / 拆任务用的模型（可选，比如推理模型 deepseek-reasoner）；空 = 和 model 一样 */
+  planModel?: string;
   /** 每个服务商各自的地址 / Key / 模型，切换时不用重填 */
   profiles?: Partial<Record<ProviderId, Partial<AiProfile>>>;
 };
@@ -34,6 +36,7 @@ export function profileOf(saved: Partial<AiConfig>, id: ProviderId): AiProfile {
     apiKey: (sp.apiKey ?? legacy.apiKey ?? (id === 'deepseek' ? process.env.EXPO_PUBLIC_DEEPSEEK_API_KEY ?? '' : '')).trim(),
     model: (sp.model ?? legacy.model ?? '').trim() || p.model,
     visionModel: (sp.visionModel ?? legacy.visionModel ?? '').trim() || p.visionModel || (sp.model ?? '').trim() || p.model,
+    planModel: (sp.planModel ?? '').trim(),
   };
 }
 
