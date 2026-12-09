@@ -16,11 +16,18 @@ import { PlanState, allTasks, commitState, effectiveSpeed, estimateModelOf, expl
 export const BREAKDOWN_EVENT = 'myplan:breakdown';
 export const DATA_CHANGED_EVENT = 'myplan:data-changed';
 
-/** 从任何页面打开「帮我拆」弹窗 */
+/** 从任何页面「🧩 帮我拆」：切到 AI 对话页，在对话里先问问题、再给方案 */
+let pendingBreakdown: string | null = null;
 export function openBreakdown(taskId: string) {
+  pendingBreakdown = taskId;
   if (typeof window !== 'undefined' && window.dispatchEvent) {
     window.dispatchEvent(new CustomEvent(BREAKDOWN_EVENT, { detail: { taskId } }));
   }
+}
+export function takePendingBreakdown(): string | null {
+  const t = pendingBreakdown;
+  pendingBreakdown = null;
+  return t;
 }
 
 export function notifyDataChanged() {
