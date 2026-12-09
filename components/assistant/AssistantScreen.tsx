@@ -1157,7 +1157,7 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
       {/* 改动预览 */}
       {proposal && (
         <View style={styles.proposal}>
-          <Text style={styles.cardTitle}>📝 调整方案（确认后才会生效）</Text>
+          <Text style={styles.proposalTitle}>📝 方案（点确认才生效，下面每格都能直接改）</Text>
           {proposal.changes.map((c, i) => {
             const a = proposal.actions[i];
             const isTask = c.ok && (a.type === 'add_task' || a.type === 'update_task');
@@ -1170,7 +1170,10 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
                   <View style={[styles.checkbox, proposal.enabled[i] && styles.checkboxOn, !c.ok && styles.checkboxOff]}>
                     {proposal.enabled[i] && <Text style={styles.checkMark}>✓</Text>}
                   </View>
-                  <Text style={[styles.changeText, !c.ok && styles.changeSkipped]}>{c.summary}</Text>
+                  <Text style={[styles.changeText, !c.ok && styles.changeSkipped]}>
+                    {/* 拆开的步骤下面有可编辑的列表，这里不再把每一步再写一遍 */}
+                    {c.ok && a.type === 'split_task' && proposal.enabled[i] ? c.summary.replace(/：\s*\d{2}-\d{2} [\s\S]*$/, '') : c.summary}
+                  </Text>
                 </TouchableOpacity>
                 {isTask && proposal.enabled[i] && (
                   <View style={styles.changeEdit}>
@@ -1192,7 +1195,7 @@ export default function AssistantScreen({ mode = 'today' }: { mode?: 'today' | '
               ⚠️ 截止前排不下：{preview.schedule.unscheduled.map(t => t.title).join('、')}
             </Text>
           )}
-          <Text style={styles.mutedSmall}>每一项的名字、哪天、几点、多久都可以直接改，拆开的步骤可以删掉或加一步；改完点别处就生效。也可以点「高 / 中 / 低」改耗能，下面的「今天 / 明天」会马上按新方案预览。也可以在上面继续跟我说，比如“写报告放到上午”。</Text>
+          <Text style={styles.mutedSmall}>不满意也可以直接在下面接着说，比如「写报告放到上午」。</Text>
           <View style={styles.btnRow}>
             <TouchableOpacity
               style={[styles.primaryBtn, (saving || !preview?.count) && styles.btnDisabled]}
@@ -1599,15 +1602,21 @@ const styles = StyleSheet.create({
   bubbleAi: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#E5E9F0', alignSelf: 'flex-start' },
   bubbleUserText: { color: '#fff', fontSize: 14, lineHeight: 20 },
   bubbleAiText: { color: '#1a1a2e', fontSize: 14, lineHeight: 20 },
+  // 方案：和 AI 的消息一样是一条气泡，跟在对话后面一起滑
   proposal: {
-    backgroundColor: '#FFFDF5',
-    borderRadius: 12,
+    alignSelf: 'flex-start',
+    backgroundColor: 'rgba(255,255,255,0.96)',
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: '#F2D98A',
-    padding: 16,
-    marginBottom: 14,
-    maxWidth: 820,
+    borderColor: '#E3E8EF',
+    borderLeftWidth: 3,
+    borderLeftColor: '#F2C94C',
+    paddingVertical: 10,
+    paddingHorizontal: 13,
+    marginVertical: 4,
+    maxWidth: 760,
   },
+  proposalTitle: { fontSize: 13, fontWeight: '700', color: '#5f6b7a', marginBottom: 6 },
   cardTitle: { fontSize: 17, fontWeight: '700', color: '#1a1a2e', marginBottom: 10 },
   changeRow: { flexDirection: 'row', alignItems: 'flex-start', paddingVertical: 4 },
   checkbox: {
