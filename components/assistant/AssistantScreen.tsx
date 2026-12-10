@@ -57,7 +57,7 @@ import { confirmAsync } from '@/components/ui/confirm';
 import { recordProgressLogs, scheduleSummary, stripUnaskedTimes, todayFreeSlots } from './plan-store';
 import { HISTORY_APPENDED_EVENT } from './briefing';
 import { DOC_PROMPT, DocAttach, MAX_DOCS, docBlock, docLabel, isDocFile, pickDocFiles, readDoc } from './doc-attach';
-import { allowedRestDays, moveOffRestDays, planViolations, stepOrderViolations, unsplitUnlessAsked } from './plan-rules';
+import { allowedRestDays, moveOffRestDays, pinToStatedDay, planViolations, stepOrderViolations, unsplitUnlessAsked } from './plan-rules';
 import ProposalEdit from './ProposalEdit';
 
 export const ASSISTANT_HISTORY_KEY = '@myplan_assistant_history';
@@ -933,7 +933,9 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
       // 用户没说要拆，AI 却拆成了子任务：合回一个任务
       const unsplit = unsplitUnlessAsked(result.actions as any[], text + quoteNote);
       // 他没说几点，就不用 AI 编的几点：交给排程程序算
-      const noTimes = stripUnaskedTimes(unsplit.actions as AssistantAction[], text + quoteNote);
+      const noTimes0 = stripUnaskedTimes(unsplit.actions as AssistantAction[], text + quoteNote);
+      // 说了「放到某天 / 那天做完」：那天就是截止（不会被每天费脑上限挤到第二天）
+      const noTimes = { ...noTimes0, actions: pinToStatedDay(noTimes0.actions, text, todayStr()).actions as AssistantAction[] };
       // AI 方案里的预估标成「AI 估的」（统计时和你自己估的分开校准）
       result = {
         ...result,

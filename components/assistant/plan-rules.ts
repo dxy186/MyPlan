@@ -263,3 +263,61 @@ export function stepOrderViolations(actions: unknown[], tasksAfter: OrderTask[])
   }
   return [...new Set(out)];
 }
+
+// ---------------------------------------------------------------------------
+// 用户明确说了「放到某天 / 那天做完」
+// ---------------------------------------------------------------------------
+const WEEK_CN: Record<string, number> = { 日: 0, 天: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6 };
+
+/** 这句话里明确说的日子：今天 / 明天 / 后天 / (这|下)周X / 星期X / 礼拜X / 12/13 / 12月13日 */
+export function statedDays(text: string, today: string): string[] {
+  const out = new Set<string>();
+  const base = new Date(`${today}T12:00:00`);
+  const wd = base.getDay();
+  if (/今天|今晚/.test(text)) out.add(today);
+  if (/明天|明早|明晚/.test(text)) out.add(addDays(today, 1));
+  if (/后天/.test(text)) out.add(addDays(today, 2));
+  for (const m of text.matchAll(/(下下|下|这|本)?(?:周|星期|礼拜)([日天一二三四五六])/g)) {
+    const target = WEEK_CN[m[2]];
+    // 这周的那天（周一开头）；已经过了就算下一个
+    const monOffset = (wd + 6) % 7;
+    const tgtOffset = (target + 6) % 7;
+    let delta = tgtOffset - monOffset;
+    if (m[1] === '下') delta += 7;
+    else if (m[1] === '下下') delta += 14;
+    else if (delta < 0) delta += 7;
+    out.add(addDays(today, delta));
+  }
+  for (const m of text.matchAll(/(\d{1,2})\s*[/月]\s*(\d{1,2})\s*[日号]?/g)) {
+    const d = parseDateInput(`${m[1]}/${m[2]}`, today);
+    if (d) out.add(d);
+  }
+  return [...out];
+}
+
+/**
+ * 用户说「全都放到周日」「明天做完」：AI 排在这天的任务 / 步骤，截止也设成这天——
+ * 那天必须做完，不受每天费脑上限，也不会悄悄挪到第二天（真放不下会提示「截止前排不下」）。
+ * 说的是「周日开始 / 周日之前 / 周日以后」就不管。
+ */
+export function pinToStatedDay(actions: any[], text: string, today: string): { actions: any[]; pinned: number } {
+  if (/(今天|明天|后天|周.|星期.|礼拜.|\d+\s*[/月]\s*\d+\s*[日号]?)\s*(开始|起|以后|之后|之前|以前|前|再说)/.test(text)) return { actions, pinned: 0 };
+  const days = new Set(statedDays(text, today));
+  if (!days.size) return { actions, pinned: 0 };
+  let pinned = 0;
+  const pin = (x: any, dateKey: string) => {
+    const d = x[dateKey];
+    if (typeof d !== 'string' || !days.has(d)) return x;
+    if (x.due && x.due <= d) return x;
+    pinned++;
+    return { ...x, due: d };
+  };
+  const out = actions.map(a => {
+    if (!a || typeof a !== 'object') return a;
+    if (a.type === 'add_task' || a.type === 'update_task') return pin(a, 'notBefore');
+    if (a.type === 'add_subtask') return pin(a, 'date');
+    if (a.type === 'split_task' && Array.isArray(a.steps)) return { ...a, steps: a.steps.map((s: any) => pin(s, 'date')) };
+    return a;
+  });
+  return { actions: out, pinned };
+}
