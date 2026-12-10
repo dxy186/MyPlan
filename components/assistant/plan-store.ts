@@ -650,8 +650,10 @@ function describeTask(t: Partial<PlanTask>) {
   const bits: string[] = [];
   if (t.estimateMin) bits.push(`约 ${t.estimateMin} 分钟`);
   if (t.energyCost) bits.push(COST_CN[t.energyCost]);
-  if (t.due) bits.push(`截止 ${t.due}`);
-  if (t.notBefore) bits.push(`${t.notBefore}${t.startMin !== undefined ? ` ${minutesToHM(t.startMin)}` : ''} 起`);
+  // 先说哪天做，再说截止
+  const md = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+  if (t.notBefore) bits.push(`${md(t.notBefore)}${t.startMin !== undefined ? ` ${minutesToHM(t.startMin)}` : ''} ${t.onDay ? '做' : '起'}`);
+  if (t.due) bits.push(`截止 ${md(t.due)}`);
   if (t.window) bits.push(`偏好${WINDOW_CN[t.window]}`);
   return bits.join('，');
 }

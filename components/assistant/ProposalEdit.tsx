@@ -84,6 +84,7 @@ function Row({
   onChange,
   onDelete,
   dateHint = '哪天',
+  dateLabelText,
 }: {
   title: string;
   date?: string;
@@ -92,19 +93,23 @@ function Row({
   onChange: (p: Any) => void;
   onDelete?: () => void;
   dateHint?: string;
+  /** 日期前面的小字，比如「哪天做」 */
+  dateLabelText?: string;
 }) {
   const today = todayStr();
   return (
     <View style={styles.row}>
       <Field value={title} flex onCommit={v => (v.trim() ? onChange({ title: v.trim() }) : false)} />
+      {dateLabelText ? <Text style={styles.label}>{dateLabelText}</Text> : null}
       <DateCell
         value={dateLabel(date)}
         placeholder={dateHint}
         onCommit={v => {
-          if (!v.trim()) return onChange({ date: undefined });
+          if (!v.trim()) return onChange({ date: undefined, onDay: undefined });
           const d = parseDateInput(v, today);
           if (!d) return false;
-          onChange({ date: d });
+          // 在方案里亲手改的日子 = 就放在那天做
+          onChange({ date: d, onDay: true });
         }}
       />
       <Text style={styles.week}>{weekLabel(date)}</Text>
@@ -164,7 +169,7 @@ export default function ProposalEdit({ action, onPatch }: { action: Any; onPatch
             />
           </View>
         ) : null}
-        <Text style={styles.hint}>每一步：名字 · 哪天（如 11/30）· 几点（如 14:00，空着 = 自动排）· 分钟</Text>
+        <Text style={styles.hint}>每一步：名字 · 哪天做（如 11/30，就放在那天）· 几点（如 14:00，空着 = 自动排）· 分钟</Text>
         {steps.map((s, i) => (
           <Row
             key={i}
@@ -198,6 +203,7 @@ export default function ProposalEdit({ action, onPatch }: { action: Any; onPatch
           time={action.startTime}
           minutes={Number(action.estimateMin) || undefined}
           dateHint="哪天做"
+          dateLabelText="哪天做"
           onChange={p => {
             const { date, ...rest } = p;
             onPatch('date' in p ? { ...rest, [dateKey]: date } : rest);

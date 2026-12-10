@@ -58,7 +58,7 @@ import { saveScheduleSettings } from '@/components/data/settings';
 import { HAS_CLOCK, mergeIntoExisting, recordProgressLogs, scheduleSummary, stripUnaskedTimes, todayFreeSlots } from './plan-store';
 import { HISTORY_APPENDED_EVENT } from './briefing';
 import { DOC_PROMPT, DocAttach, MAX_DOCS, docBlock, docLabel, isDocFile, pickDocFiles, readDoc } from './doc-attach';
-import { allowedRestDays, moveOffRestDays, pinToStatedDay, planViolations, stepOrderViolations, stripReplyTimes, unsplitUnlessAsked } from './plan-rules';
+import { allowedRestDays, dateMeansDoDay, moveOffRestDays, pinToStatedDay, planViolations, stepOrderViolations, stripReplyTimes, unsplitUnlessAsked } from './plan-rules';
 import ProposalEdit from './ProposalEdit';
 
 export const ASSISTANT_HISTORY_KEY = '@myplan_assistant_history';
@@ -945,7 +945,9 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
       const noTimes0 = stripUnaskedTimes(unsplit.actions as AssistantAction[], text + quoteNote);
       // 说了「放到某天 / 那天做完」：那天就是截止（不会被每天费脑上限挤到第二天）
       // 又建了一遍已有的任务：改成挪已有的那个，不留两份
-      const merged = mergeIntoExisting(pinToStatedDay(noTimes0.actions, text, todayStr()).actions as AssistantAction[], fresh);
+      // 你说的日子默认是「哪天做」不是截止；说了「放到某天」就定在那天
+      const doDay = dateMeansDoDay(noTimes0.actions, text, todayStr()).actions;
+      const merged = mergeIntoExisting(pinToStatedDay(doDay, text, todayStr()).actions as AssistantAction[], fresh);
       const noTimes = { ...noTimes0, actions: merged.actions };
       if (merged.merged.length) mergedNote = `（「${merged.merged.slice(0, 3).join('」「')}」${merged.merged.length > 3 ? '等' : ''}已经有了，这次是把原来那份挪过去，不会多出一份。）`;
       // 说了「那天不休息 / 都放到那天」：这些休息日这次照常排（应用时记进设置）
