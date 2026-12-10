@@ -337,6 +337,8 @@ export type AssistantAction =
       quadrant?: Quadrant;
       goal?: string;
       note?: string;
+      /** notBefore = 就放在这天做（不是最早开始） */
+      onDay?: boolean;
       /** 时长是用户亲口说的 / 按他说的速度算的：排程不再按速率系数缩放 */
       exact?: boolean;
       /** 任务类型 */
@@ -360,6 +362,7 @@ export type AssistantAction =
       quadrant?: Quadrant | null;
       kind?: string;
       open?: boolean;
+      onDay?: boolean;
       by?: 'ai' | 'me';
     }
   | {
@@ -374,7 +377,7 @@ export type AssistantAction =
       tag?: string;
       quadrant?: Quadrant;
       goal?: string;
-      steps: { title: string; estimateMin?: number; energyCost?: EnergyCost; date?: string; startTime?: string; note?: string; kind?: string; open?: boolean }[];
+      steps: { title: string; estimateMin?: number; energyCost?: EnergyCost; date?: string; startTime?: string; note?: string; kind?: string; open?: boolean; onDay?: boolean }[];
       /** 时长是用户亲口说的 / 按他说的速度算的 */
       exact?: boolean;
       kind?: string;
@@ -410,6 +413,7 @@ export type AssistantAction =
       startTime?: string;
       /** 插在哪一步前面（同一个父任务下已有子任务的 id）；不填 = 加在最后 */
       beforeId?: string;
+      onDay?: boolean;
       kind?: string;
       open?: boolean;
       by?: 'ai' | 'me';
@@ -450,8 +454,10 @@ export type SplitStep = {
   startMin?: number;
   kind?: string;
   open?: boolean;
-  /** 这一步必须在这天之前（含）做完：用户说了「放到某天做」 */
+  /** 这一步必须在这天之前（含）做完 */
   due?: string;
+  /** 就放在 date 那天做 */
+  onDay?: boolean;
 };
 
 /**
@@ -504,6 +510,10 @@ export function splitTaskInGoals(goals: Goal[], taskId: string, steps: SplitStep
       t.due = st.due;
       if (!t.notBefore || t.notBefore > st.due) t.notBefore = st.due;
     }
+    if (st.onDay && st.date) {
+      t.notBefore = st.date;
+      t.onDay = true;
+    }
     prevId = id;
     return t;
   });
@@ -545,6 +555,7 @@ export function cleanSteps(raw: unknown): SplitStep[] {
         kind: normalizeKind(x.kind),
         open: typeof x.open === 'boolean' ? x.open : undefined,
         due: safeDate(x.due) ?? undefined,
+        onDay: x.onDay === true ? true : undefined,
       };
     });
   for (let k = 1; k < out.length; k++) if (out[k].date < out[k - 1].date) out[k].date = out[k - 1].date;
@@ -668,6 +679,7 @@ export function applyActions(
             energyCost: COSTS.includes(a.energyCost as EnergyCost) ? (a.energyCost as EnergyCost) : 'medium',
             due: safeDate(a.due),
             notBefore: safeDate(a.notBefore) ?? (parseHM(a.startTime) !== undefined ? todayStr() : undefined),
+            ...(a.onDay && safeDate(a.notBefore) ? { onDay: true } : {}),
             startMin: parseHM(a.startTime),
             tag: a.tag && String(a.tag).trim() ? String(a.tag).trim().slice(0, 12) : undefined,
             quadrant: QUADS.includes(a.quadrant as Quadrant) ? (a.quadrant as Quadrant) : undefined,
@@ -713,6 +725,8 @@ export function applyActions(
           if (a.energyCost && COSTS.includes(a.energyCost)) t.energyCost = a.energyCost;
           if (a.due !== undefined) t.due = a.due === null ? undefined : safeDate(a.due) ?? t.due;
           if (a.notBefore !== undefined) t.notBefore = a.notBefore === null ? undefined : safeDate(a.notBefore);
+          if (!t.notBefore) delete t.onDay;
+          else if (a.onDay !== undefined) t.onDay = a.onDay || undefined;
           if (a.quadrant !== undefined) t.quadrant = QUADS.includes(a.quadrant as Quadrant) ? (a.quadrant as Quadrant) : undefined;
           if (a.tag !== undefined) t.tag = a.tag && String(a.tag).trim() ? String(a.tag).trim().slice(0, 12) : undefined;
           if (a.startTime !== undefined) {
@@ -908,6 +922,7 @@ export function applyActions(
           if (typeof a.open === 'boolean') child.clarity = a.open ? 'open' : 'clear';
           else if (parent.clarity) child.clarity = parent.clarity;
           if (a.by === 'ai') child.estimateBy = 'ai';
+          if (a.onDay && date) child.onDay = true;
           if (sm !== undefined && child.notBefore) child.startMin = sm;
           else if (date) delete child.startMin;
           changes.push({
@@ -1715,6 +1730,7 @@ export function mergeIntoExisting(actions: AssistantAction[], state: PlanState):
   const upd = (t: PlanTask, x: Record<string, any>, by?: 'ai' | 'me'): AssistantAction => {
     const a: Record<string, any> = { type: 'update_task', taskId: t.id };
     if (x.date || x.notBefore) a.notBefore = x.date || x.notBefore;
+    if (x.onDay) a.onDay = true;
     if (x.due) a.due = x.due;
     if (x.startTime) a.startTime = x.startTime;
     if (x.estimateMin && t.done === false) a.estimateMin = x.estimateMin;
@@ -1747,7 +1763,7 @@ export function mergeIntoExisting(actions: AssistantAction[], state: PlanState):
             if (!k.done) out.push(upd(k, st, a.by));
             prevKidId = k.id;
           } else {
-            out.push({ type: 'add_subtask', parentId: parent.id, title: st.title, estimateMin: st.estimateMin, energyCost: st.energyCost, date: st.date, due: st.due, startTime: st.startTime, by: a.by } as unknown as AssistantAction);
+            out.push({ type: 'add_subtask', parentId: parent.id, title: st.title, estimateMin: st.estimateMin, energyCost: st.energyCost, date: st.date, due: st.due, onDay: st.onDay, startTime: st.startTime, by: a.by } as unknown as AssistantAction);
           }
         }
         void prevKidId;

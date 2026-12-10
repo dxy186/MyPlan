@@ -461,7 +461,9 @@ export function generateSchedule(
       return dd.getTime() <= due.getTime();
     });
     const afterStart = candidates.filter(d => !task.notBefore || diffDays(task.notBefore, d) >= 0);
-    const searchDays = afterStart.length > 0 ? afterStart : candidates.length > 0 ? candidates : days;
+    // 「就放在这天做」：只排那天（那天放不下的部分才往后挪，并标出来）
+    const dayPin = task.onDay && task.notBefore && days.includes(task.notBefore) ? task.notBefore : null;
+    const searchDays = dayPin ? [dayPin] : afterStart.length > 0 ? afterStart : candidates.length > 0 ? candidates : days;
     const win = task.window ? WINDOW_RANGE[task.window] : null;
 
     // 截止前排不下的：仍然算「排不下」并提示，但把剩下的部分尽快排在截止之后，
@@ -469,7 +471,12 @@ export function generateSchedule(
     const overflowDays = task.due
       ? days.filter(d => diffDays(task.due as string, d) > 0 && (!task.notBefore || diffDays(task.notBefore, d) >= 0))
       : [];
-    const passes: { list: string[]; late: boolean }[] = [{ list: searchDays, late: false }];
+    const passes: { list: string[]; late: boolean; spill?: boolean }[] = [{ list: searchDays, late: false }];
+    if (dayPin) {
+      // 那天放不下：先在截止前的后面几天补，再不行才算超过截止
+      const after = days.filter(d => diffDays(dayPin, d) > 0 && (!task.due || diffDays(d, task.due) >= 0));
+      if (after.length) passes.push({ list: after, late: false, spill: true });
+    }
     if (overflowDays.length > 0) passes.push({ list: overflowDays, late: true });
 
     let missedDeadline = false;
@@ -494,7 +501,7 @@ export function generateSchedule(
         const timeFloor = task.startMin !== undefined && task.notBefore === d ? task.startMin : 0;
         const curve = curves.get(d) as Record<EnergySlotKey, number>;
         // 费脑任务每天有上限（截止就是这天的、定了这天几点的不受限；补截止的也不受限）
-        if (task.energyCost === 'high' && !pass.late && task.due !== d && !(timeFloor && task.notBefore === d)) {
+        if (task.energyCost === 'high' && !pass.late && task.due !== d && dayPin !== d && !(timeFloor && task.notBefore === d)) {
           const cap = d === start && opts.highCapToday !== undefined ? opts.highCapToday : opts.maxHighMinPerDay ?? 0;
           if (cap > 0 && (highUsed.get(d) ?? 0) + Math.min(box, 30) > cap) continue;
         }
@@ -549,7 +556,7 @@ export function generateSchedule(
         energyCost: task.energyCost,
         slotKey: slot,
         quadrant: task.quadrant,
-        ...(pass.late ? { note: `已超过截止（${task.due}），尽快补上` } : {}),
+        ...(pass.late ? { note: `已超过截止（${task.due}），尽快补上` } : pass.spill ? { note: `原定 ${dayPin?.slice(5)} 那天放不下，挪到这里` } : {}),
       });
       // 时间盒之间强制休息
       const gaps = gapsFor(best.day);

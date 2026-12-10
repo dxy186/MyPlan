@@ -173,7 +173,7 @@ function StartPicker({
   const tBad = normTime(time) === null;
   return (
     <View style={styles.row}>
-      <Text style={styles.lbl}>开始</Text>
+      <Text style={styles.lbl}>哪天做</Text>
       {quick.map(q => (
         <TouchableOpacity
           key={q.label}
@@ -194,7 +194,7 @@ function StartPicker({
         onChange={onDate}
         onPick={onPickDate}
         onSubmit={onSubmit}
-        placeholder="哪天 11-30，可空"
+        placeholder="放在哪天 11-30，可空"
       />
       <TextInput
         style={[styles.input, { width: 92 }, tBad && styles.inputBad]}
@@ -305,6 +305,8 @@ function TaskEditor({
         energyCost: cost,
         due: nd,
         notBefore: sd ?? (st ? todayStr() : null),
+        // 「哪天做」= 就放在那天的格子里
+        onDay: !!sd,
         startTime: st,
         window: win,
       },
@@ -527,7 +529,7 @@ export default function TaskList() {
     });
 
   const addSub = (parentId: string, x: { title: string; min: number; date?: string }) =>
-    runAction({ type: 'add_subtask', parentId, title: x.title, estimateMin: x.min, date: x.date });
+    runAction({ type: 'add_subtask', parentId, title: x.title, estimateMin: x.min, date: x.date, onDay: !!x.date });
 
   const toggleDone = (task: PlanTask, goal: Goal) =>
     mutate(s => {
@@ -570,6 +572,7 @@ export default function TaskList() {
       energyCost: 'medium',
       due,
       notBefore: sd,
+      onDay: !!sd,
       startTime: st,
       tag: newTag || undefined,
       quadrant: newPri || undefined,
@@ -954,7 +957,7 @@ export default function TaskList() {
                                       return pd ? ` · ${dueLabel(pd)}（跟父任务）` : '';
                                     })()}
                                 {!t.done && t.notBefore && t.notBefore >= today && !(depth > 0 && t.notBefore === t.due)
-                                  ? ` · ${t.notBefore === today ? '今天' : t.notBefore.slice(5)}${t.startMin !== undefined ? ` ${minutesToHM(t.startMin)}` : ''} 开始`
+                                  ? ` · ${t.notBefore === today ? '今天' : t.notBefore.slice(5)}${t.startMin !== undefined ? ` ${minutesToHM(t.startMin)}` : ''} ${t.onDay ? '做' : '开始'}`
                                   : ''}
                                 {!t.done && first ? ` · 排在 ${first === today ? '今天' : first.slice(5)}` : ''}
                                 {!t.done && isDeadlineOnly(t) ? ' · 📌 DDL，不自动排程（要留时间就 🧩 拆分或设开始）' : ''}
