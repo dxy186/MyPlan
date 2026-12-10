@@ -5,6 +5,7 @@
  * 3. 按共用的作息设置，从「现在」开始重新排程
  */
 import { learnedPatterns } from './patterns';
+import { allowedByRules } from '@/app/utils/habit-rules';
 import { EstTask, buildModel, guessKindOrNull, normalizeKind, modelForAi, predictTask } from '@/app/utils/estimate-model';
 import { forecastToday } from './energy-model';
 import { setMany } from '@/components/storage-batch';
@@ -242,6 +243,7 @@ export function replan(state: PlanState, now = new Date(), running?: RunningInfo
   const spent = spentByTask(state.timeLogs);
   // 时长模型：每个任务按类型、谁估的、单位速度校准成「一般要多久」（P50）；检查截止风险时用「不顺的话」（P80）
   const model = estimateModelOf(state, now);
+  const habitRules = (state.memories ?? []).flatMap(m => m.rules ?? []);
   const override = state.settings?.speedOverride;
   const quadById = new Map(allTasks(state.goals).map(r => [r.task.id, r.task.quadrant]));
   const dueById = new Map(allTasks(state.goals).map(r => [r.task.id, r.task.due]));
@@ -286,6 +288,8 @@ export function replan(state: PlanState, now = new Date(), running?: RunningInfo
     highCapToday: highCapToday(state, now),
     dayOrder: state.dayOrder,
     firstIds: pending.filter(t => t.carriedAt).map(t => t.id),
+    // 习惯规则：对所有没做完的任务生效
+    allowedFor: habitRules.length ? (t, d) => allowedByRules(habitRules, t, d) : undefined,
   });
 }
 
@@ -1060,6 +1064,13 @@ export function syncParentTasks(goals: Goal[]) {
 export async function saveState(state: PlanState): Promise<void> {
   syncParentTasks(state.goals);
   const askActual = actualQuestions(state);
+  // 手里拿着的旧 state 可能还没有后台整理好的习惯规则：别把存好的规则盖掉
+  const stored = await loadMemories();
+  const byId = new Map(stored.map(m => [m.id, m]));
+  state.memories = (state.memories ?? []).map(m => {
+    const s0 = byId.get(m.id);
+    return !m.compiled && s0?.compiled && s0.text === m.text ? { ...m, compiled: true, rules: s0.rules } : m;
+  });
   await setMany([
     [KEYS.goals, JSON.stringify(state.goals)],
     [KEYS.fixedEvents, JSON.stringify(state.fixed)],
@@ -1421,7 +1432,7 @@ C. 聊天、提问、倾诉（包括和计划无关的任何话题）→ 像朋�
 8. 重新安排已经有的同一件事：先 delete_task 旧的，再加新的，不要两套并存。
 9. 休息日不排任务，除非他（这句话、引用的话或最近的对话里）说了要在那天做。
 10. 他说了时长或速度（「一小时 5 页」「大概 6 小时」）就照算，并加 "exact": true。耗能：费脑的写作 / 编程 / 难点复习 high，一般学习整理 medium，杂事 low。
-11. 「记住… / 以后… / 我不喜欢…」→ remember；某个时段不想做事（「周末上午不学习」）再加每周重复的 add_fixed_event，标题以「🚫 不排任务：」开头。「忘掉…」→ forget 并删掉对应占位。
+11. 「记住… / 以后… / 我不喜欢…」→ remember（把习惯写清楚：哪些任务、哪几天、几点到几点不排 / 只排）。App 会自动把它变成排程规则、把所有没做完的任务重新排，不要再为它加 add_fixed_event 占位，也不要自己去挪已有任务。「忘掉…」→ forget。
 12. 以 # 开头的一句是 DDL（add_task 只填 due），以 * 开头的是重要日子（add_event）。「写进日记」→ add_diary，text 用他的原话。
 13. 带【引用开始】…【引用结束】的是他从聊天里选中的一段（多半是你之前的方案），这次以它为依据。
 14. 只在必要时问、一次只问一个：缺了会明显排错又猜不出的（比如说「下午有事」没说几点）才问，并给 2–4 个选项放进 ask；能先按最可能的理解给方案就先给。查得到的（作息、任务、截止、计时记录、学到的规律）不要问。

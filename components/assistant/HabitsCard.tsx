@@ -6,6 +6,17 @@ import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 import { loadReviews, reasonSummary } from './followup';
 import { HabitInsight, Memory, buildInsights, loadBlockLog, saveMemories } from './habits';
+import { HABIT_APPLIED_EVENT, replanForHabits } from './habit-compile';
+import { HabitRule } from '@/app/utils/habit-rules';
+import { minutesToHM } from '@/app/utils/planning';
+
+const WD = ['日', '一', '二', '三', '四', '五', '六'];
+function describeRule(r: HabitRule): string {
+  const who = [...(r.kinds ?? []), ...(r.keywords ?? []), ...(r.energy ?? []).map(e => (e === 'high' ? '费脑的' : e === 'low' ? '轻松的' : '中等的'))].join('、') || '所有任务';
+  const days = r.days?.length ? `周${r.days.map(d => WD[d]).join('、')}` : '每天';
+  const t = [r.only ? `只排 ${minutesToHM(r.only.start)}–${minutesToHM(r.only.end)}` : '', ...(r.avoid ?? []).map(a => `${minutesToHM(a.start)}–${minutesToHM(a.end)} 不排`)].filter(Boolean).join('，');
+  return `${days}${who}${t}`;
+}
 import { PlanState } from './plan-store';
 
 export default function HabitsCard({
@@ -34,9 +45,15 @@ export default function HabitsCard({
   const memories = state.memories ?? [];
 
   const remove = async (id: string) => {
+    const gone = memories.find(m => m.id === id);
     const next = memories.filter(m => m.id !== id);
     await saveMemories(next);
     onMemoriesChanged(next);
+    // 这条习惯管着排程的话：删掉后把没做完的任务按剩下的习惯重排
+    if (gone?.rules?.length) {
+      const r = await replanForHabits([`删掉了：${gone.text}`]);
+      window.dispatchEvent(new CustomEvent(HABIT_APPLIED_EVENT, { detail: r }));
+    }
   };
 
   if (!open) {
@@ -66,7 +83,16 @@ export default function HabitsCard({
       ) : (
         memories.map(m => (
           <View key={m.id} style={styles.memRow}>
-            <Text style={styles.memText}>• {m.text}</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.memText}>• {m.text}</Text>
+              <Text style={styles.ruleText}>
+                {!m.compiled
+                  ? '⏳ 正在变成排程规则…'
+                  : m.rules?.length
+                    ? `📅 排程规则：${m.rules.map(r => r.text || describeRule(r)).join('；')}（所有没做完的任务都按这个排）`
+                    : '只是偏好，不影响排程'}
+              </Text>
+            </View>
             {onAsk && (
               <TouchableOpacity onPress={() => onAsk(`忘掉这条偏好：${m.text}`)}>
                 <Text style={styles.link}>让 AI 忘掉</Text>
@@ -111,6 +137,7 @@ const styles = StyleSheet.create({
   section: { fontSize: 14, fontWeight: '700', color: '#5E35B1', marginTop: 12, marginBottom: 6 },
   muted: { fontSize: 13, color: '#888', lineHeight: 19 },
   memRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', marginBottom: 4 },
+  ruleText: { fontSize: 12, color: '#6b7685', marginTop: 2 },
   memText: { fontSize: 14, color: '#333', flexShrink: 1 },
   insight: { fontSize: 14, color: '#333', lineHeight: 21, marginBottom: 4 },
   foot: { fontSize: 12, color: '#999', marginTop: 10, lineHeight: 18 },
