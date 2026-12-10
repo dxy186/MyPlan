@@ -11,6 +11,7 @@ import {
   TextInput,
   TouchableOpacity,
   TouchableWithoutFeedback,
+  Platform,
   View
 } from 'react-native';
 import { Calendar } from 'react-native-calendars';
@@ -229,8 +230,28 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
   const [showRenameFor, setShowRenameFor] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
 
-  const lastTapRef = useRef<number>(0);
+  const lastTapRef = useRef<{ at: number; date: string }>({ at: 0, date: '' });
   const lastItemTapRef = useRef<number>(0);
+  // 打开某天的「这天的事项」
+  const openDayRef = useRef<(d: string) => void>(() => {});
+  openDayRef.current = (dateStr: string) => {
+    setCurrentEditDate(dateStr);
+    setNewItemColor('#333');
+    setNewItemBold(false);
+    setAddHint('');
+    setModalVisible(true);
+  };
+  // 网页 / 桌面：用浏览器自己的「双击」（按系统的双击速度算，不会因为点得慢一点或者电脑忙就认不出来）
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const on = (e: MouseEvent) => {
+      const el = (e.target as HTMLElement | null)?.closest?.('[data-daycell]') as HTMLElement | null;
+      const d = el?.getAttribute('data-daycell');
+      if (d) openDayRef.current(d);
+    };
+    document.addEventListener('dblclick', on);
+    return () => document.removeEventListener('dblclick', on);
+  }, []);
 
   // ---------- 数据加载 ----------
   const loadCalendarItems = async () => {
@@ -698,24 +719,21 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
     // 获取日期背景色
     const bgColor = dateBgColors[dateStr] ?? 'transparent';
 
-    const handlePress = () => {
-      const now = Date.now();
-      const gap = now - lastTapRef.current;
-      lastTapRef.current = now;
-      if (gap < 300) {
-        setCurrentEditDate(dateStr);
-        // 重置新事项的颜色/加粗为默认（或上次记忆）
-        setNewItemColor('#333');
-        setNewItemBold(false);
-        setAddHint('');
-        setModalVisible(true);
-      }
+    // 手机上（没有 dblclick）：同一格连点两下（按点击发生的时刻算，不按处理的时刻）
+    const handlePress = (e?: any) => {
+      if (Platform.OS === 'web') return;
+      const now = Number(e?.nativeEvent?.timestamp ?? e?.timeStamp ?? Date.now());
+      const last = lastTapRef.current;
+      lastTapRef.current = { at: now, date: dateStr };
+      if (last.date === dateStr && now - last.at < 450) openDayRef.current(dateStr);
     };
 
     return (
       <TouchableOpacity
         activeOpacity={0.7}
         onPress={handlePress}
+        // 网页上双击由上面的 dblclick 监听打开
+        {...({ dataSet: { daycell: dateStr } } as any)}
         style={[
           styles.dayCell,
           { backgroundColor: bgColor, minHeight: cellH, maxHeight: cellH },
