@@ -36,7 +36,7 @@ export const PROVIDERS: Provider[] = [
     id: 'deepseek',
     name: 'DeepSeek',
     apiUrl: 'https://api.deepseek.com/v1/chat/completions',
-    model: 'deepseek-chat',
+    model: 'deepseek-v4-flash',
     visionModel: 'deepseek-flash',
     keyUrl: 'https://platform.deepseek.com',
     keyHint: 'sk-...',
