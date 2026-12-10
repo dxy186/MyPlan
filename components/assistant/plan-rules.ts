@@ -378,3 +378,25 @@ export function stripReplyTimes(reply: string, userText: string, clockRe: RegExp
     .trim();
   return { text: out, stripped };
 }
+
+/**
+ * 你给任务说的日子默认是「哪天做」，不是截止：
+ * 「复习哲学考试 12/11」「明天写报告」→ 放在那天做；只有说了「截止 / DDL / 之前 / 前交 / 交」才算截止。
+ * AI 把这种日子当成截止时，改回「哪天做」。
+ */
+export function dateMeansDoDay(actions: any[], text: string, today: string): { actions: any[]; fixed: number } {
+  if (/截止|ddl|DDL|due|之前|以前|前交|前完成|前做完|交(作业|报告|稿)?|deadline/i.test(text)) return { actions, fixed: 0 };
+  const days = new Set(statedDays(text, today));
+  if (!days.size) return { actions, fixed: 0 };
+  let fixed = 0;
+  const out = actions.map(a => {
+    if (!a || typeof a !== 'object') return a;
+    if ((a.type === 'add_task' || a.type === 'update_task') && typeof a.due === 'string' && days.has(a.due) && (!a.notBefore || a.notBefore < a.due)) {
+      fixed++;
+      const { due, ...rest } = a;
+      return { ...rest, notBefore: due, onDay: true, ...(a.type === 'update_task' ? { due: null } : {}) };
+    }
+    return a;
+  });
+  return { actions: out, fixed };
+}
