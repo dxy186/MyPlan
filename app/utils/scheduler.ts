@@ -84,6 +84,8 @@ export type ScheduleOptions = {
   speedFactor: number; // 速率校准系数（来自时间记录）
   /** 第一天从这个时刻（分钟）之后才排任务，用于「从现在开始重排」 */
   notBeforeMin?: number;
+  /** 习惯规则：这个任务在这天只能排在哪些时间段（null = 不限）。定了几点的任务不受影响 */
+  allowedFor?: (task: PlanTask, date: string) => Interval[] | null;
 };
 
 /** 偏好时段对应的分钟范围 */
@@ -107,7 +109,7 @@ export const DEFAULT_SCHEDULE_OPTIONS: ScheduleOptions = {
   speedFactor: 1,
 };
 
-type Interval = { start: number; end: number };
+export type Interval = { start: number; end: number };
 
 function subtract(base: Interval[], busy: Interval[]): Interval[] {
   let free = base.slice();
@@ -479,7 +481,7 @@ export function generateSchedule(
       // 每块最多「一次最多专注」；最后剩一点就只排剩下的（不会因为「一次至少」把时间凑长）
       // 超过上限就平均切（100 分钟切成 50+50，而不是 90+10）
       const box = remaining > opts.maxFocusMin ? Math.ceil(remaining / Math.ceil(remaining / opts.maxFocusMin)) : remaining;
-      let best: { day: string; gap: Interval; from: number; score: number } | null = null;
+      let best: { day: string; gap: Interval; from: number; until: number; score: number } | null = null;
       for (const d of pass.list) {
         // 依赖还没做完的日子不能排
         if (depAfter && diffDays(depAfter.date, d) < 0) continue;
@@ -494,10 +496,14 @@ export function generateSchedule(
           const cap = d === start && opts.highCapToday !== undefined ? opts.highCapToday : opts.maxHighMinPerDay ?? 0;
           if (cap > 0 && (highUsed.get(d) ?? 0) + Math.min(box, 30) > cap) continue;
         }
+        // 习惯规则（「晚上不做费脑的」「周末上午不学习」…）：只用允许的时间段；定了几点的不受影响
+        const allowed = opts.allowedFor && !timeFloor ? opts.allowedFor(task, d) : null;
         for (const g of gapsFor(d)) {
+        const pieces = allowed ? allowed.map(a => ({ start: Math.max(g.start, a.start), end: Math.min(g.end, a.end) })).filter(p => p.end > p.start) : [g];
+        for (const pc of pieces) {
           // 有偏好时段时，只用空档与该时段重叠的部分
-          const from0 = Math.max(win ? Math.max(g.start, win.start) : g.start, depFloor, timeFloor);
-          const until = win ? Math.min(g.end, win.end) : g.end;
+          const from0 = Math.max(win ? Math.max(pc.start, win.start) : pc.start, depFloor, timeFloor);
+          const until = win ? Math.min(pc.end, win.end) : pc.end;
           // 疲劳：刚做完一段费脑的，紧接着不塞费脑的——可以在同一个空档里先歇 30 分钟再开始
           const tryFroms = [from0];
           if (task.energyCost === 'high' && opts.maxHighMinPerDay && !timeFloor) tryFroms.push(from0 + 30);
@@ -519,13 +525,14 @@ export function generateSchedule(
             const dayPenalty = -diffDays(start, d) * (pass.late ? 3 : urgent ? 3 : 0.25) - (urgent ? from / 600 : 0);
             const pinBonus = timeFloor && from === timeFloor ? 100 : timeFloor ? 20 - (from - timeFloor) / 60 : 0;
             if (!best || score + dayPenalty + pinBonus > best.score) {
-              best = { day: d, gap: g, from, score: score + dayPenalty + pinBonus };
+              best = { day: d, gap: g, from, until, score: score + dayPenalty + pinBonus };
             }
           }
         }
+        }
       }
       if (!best) break;
-      const winEnd = win ? Math.min(best.gap.end, win.end) : best.gap.end;
+      const winEnd = best.until;
       const used = consume(best.day, best.gap, Math.min(box, winEnd - best.from), best.from);
       if (!used) break;
       const slot = slotKeyOfMinute(used.start);

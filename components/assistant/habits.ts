@@ -17,6 +17,7 @@ import {
   weekdayOf,
 } from '@/app/utils/planning';
 import { TaskKind, buildModel, kindOf } from '@/app/utils/estimate-model';
+import type { HabitRule } from '@/app/utils/habit-rules';
 
 // ---------------------------------------------------------------------------
 // 任务类型
@@ -126,7 +127,15 @@ export function weekdayVsWeekend(logs: TimeLog[]) {
 // 用户亲口说的偏好
 // ---------------------------------------------------------------------------
 export const MEMORIES_KEY = '@myplan_memories';
-export type Memory = { id: string; text: string; createdAt: string };
+export type Memory = {
+  id: string;
+  text: string;
+  createdAt: string;
+  /** AI 从这条习惯整理出来的排程规则（空 = 只是偏好，不影响排程） */
+  rules?: HabitRule[];
+  /** 已经整理过（避免反复请求） */
+  compiled?: boolean;
+};
 
 export async function loadMemories() {
   return loadJSON<Memory[]>(MEMORIES_KEY, []);
