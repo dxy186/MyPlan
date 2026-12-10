@@ -414,19 +414,20 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
       await commitState(st);
     }
     if (updates.title !== undefined || updates.date !== undefined) {
-      // 「那天做」的事项挪到另一天时，开始日期跟着一起挪
-      let moveStart = false;
+      // 在日历上把任务挪到另一天 = 就放在那天做；截止日（DDL）只在它本来就是「那天做」的事项、或者比新日子还早时才跟着挪
+      let dueTo: string | undefined;
+      let isTask = false;
       if (updates.date !== undefined) {
         const st = await loadPlanState();
         const t = allTasks(st.goals).find(r => r.task.id === itemId)?.task;
-        moveStart = !!t?.notBefore;
+        isTask = !!t;
+        if (t?.due && (t.due === t.notBefore || t.due < updates.date)) dueTo = updates.date;
       }
       await runTaskAction({
         type: 'update_task',
         taskId: itemId,
         ...(updates.title !== undefined ? { title: updates.title } : {}),
-        ...(updates.date !== undefined ? { due: updates.date } : {}),
-        ...(updates.date !== undefined && moveStart ? { notBefore: updates.date } : {}),
+        ...(updates.date !== undefined ? (isTask ? { notBefore: updates.date, onDay: true, ...(dueTo ? { due: dueTo } : {}) } : { due: updates.date }) : {}),
       });
     }
   };
@@ -515,7 +516,7 @@ function CalendarMain({ onProgress }: { onProgress?: (p: { done: number; total: 
       // 名字里写了 DDL / 截止的：这天是截止日，不是「这天做」
       (parsed.kind === 'task' && parsed.ddl) || /ddl|deadline|截止/i.test(title)
         ? { type: 'add_task', title, due: date, estimateMin: parsed.estimateMin, energyCost: parsed.energyCost }
-        : { type: 'add_task', title, due: date, notBefore: date, estimateMin: parsed.estimateMin, energyCost: parsed.energyCost },
+        : { type: 'add_task', title, due: date, notBefore: date, onDay: true, estimateMin: parsed.estimateMin, energyCost: parsed.energyCost },
     ]);
     if (!changes[0]?.ok) return;
     const isDdlAdd = (parsed.kind === 'task' && parsed.ddl) || /ddl|deadline|截止/i.test(title);

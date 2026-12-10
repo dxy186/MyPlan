@@ -310,19 +310,19 @@ export function pinToStatedDay(actions: any[], text: string, today: string): { a
   const days = new Set(statedDays(text, today));
   if (!days.size) return { actions, pinned: 0 };
   let pinned = 0;
+  // 「就放在那天做」：排在那天的格子里，不受每天费脑上限；真正的截止日（DDL）不动
   const pin = (x: any, dateKey: string) => {
     const d = x[dateKey];
-    if (typeof d !== 'string' || !days.has(d)) return x;
-    if (x.due && x.due <= d) return x;
+    if (typeof d !== 'string' || !days.has(d) || x.onDay) return x;
     pinned++;
-    return { ...x, due: d };
+    return { ...x, onDay: true };
   };
   const out = actions.map(a => {
     if (!a || typeof a !== 'object') return a;
     // 只写了「截止 = 那天」没写哪天做：放到那天就是那天做
     if ((a.type === 'add_task' || a.type === 'update_task') && !a.notBefore && typeof a.due === 'string' && days.has(a.due)) {
       pinned++;
-      return { ...a, notBefore: a.due };
+      return { ...a, notBefore: a.due, onDay: true };
     }
     if (a.type === 'add_task' || a.type === 'update_task') return pin(a, 'notBefore');
     if (a.type === 'add_subtask') return pin(a, 'date');
