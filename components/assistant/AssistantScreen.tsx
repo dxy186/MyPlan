@@ -55,10 +55,10 @@ import { appendBlockLog, buildInsights, habitsForAi, loadBlockLog } from './habi
 import { SCHEDULE_STALE_EVENT, endedBlocks, loadReviews, reasonSummary } from './followup';
 import { confirmAsync } from '@/components/ui/confirm';
 import { saveScheduleSettings } from '@/components/data/settings';
-import { mergeIntoExisting, recordProgressLogs, scheduleSummary, stripUnaskedTimes, todayFreeSlots } from './plan-store';
+import { HAS_CLOCK, mergeIntoExisting, recordProgressLogs, scheduleSummary, stripUnaskedTimes, todayFreeSlots } from './plan-store';
 import { HISTORY_APPENDED_EVENT } from './briefing';
 import { DOC_PROMPT, DocAttach, MAX_DOCS, docBlock, docLabel, isDocFile, pickDocFiles, readDoc } from './doc-attach';
-import { allowedRestDays, moveOffRestDays, pinToStatedDay, planViolations, stepOrderViolations, unsplitUnlessAsked } from './plan-rules';
+import { allowedRestDays, moveOffRestDays, pinToStatedDay, planViolations, stepOrderViolations, stripReplyTimes, unsplitUnlessAsked } from './plan-rules';
 import ProposalEdit from './ProposalEdit';
 
 export const ASSISTANT_HISTORY_KEY = '@myplan_assistant_history';
@@ -1033,6 +1033,9 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
       // 每次只给最新的一版：这次有新方案就整个替换上一个；只是提问没给方案，就保留上一个
       const actions = fresh2.length ? fresh2 : carried;
       let reply = result.reply.trim() || (actions.length ? '我拟了一个调整方案，请确认。' : '');
+      // 你没说几点：AI 话里自己编的钟点删掉（几点只看下面 App 排的那份，免得两边对不上）
+      const timeStrip = actions.length ? stripReplyTimes(reply, text + quoteNote, HAS_CLOCK) : { text: reply, stripped: 0 };
+      if (timeStrip.stripped && timeStrip.text) reply = timeStrip.text;
       if (mergedNote && actions.length) reply += `\n${mergedNote}`;
       if (workDates.length && actions.length) reply += `\n（${workDates.map(d => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`).join('、')} 这次不休息，照常排；应用后在「设置 → 作息」里能看到、能取消。）`;
       if (reply && fixedTimes.length)
@@ -1081,7 +1084,8 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
         return;
       }
       // 「我理解成」放在最前面，理解错了一眼能看出来
-      const und = understoodOf(lastParsed);
+      const und0 = understoodOf(lastParsed);
+      const und = actions.length ? stripReplyTimes(und0, text + quoteNote, HAS_CLOCK).text : und0;
       if (und && (actions.length || askOptionsOf(lastParsed).length)) reply = `🧭 **我理解成**：${und}\n\n${reply}`;
       // 具体几点由排程程序算好，接在后面给他看（AI 自己不编时间）
       if (actions.length) {
