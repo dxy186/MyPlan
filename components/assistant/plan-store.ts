@@ -448,6 +448,8 @@ export type SplitStep = {
   startMin?: number;
   kind?: string;
   open?: boolean;
+  /** 这一步必须在这天之前（含）做完：用户说了「放到某天做」 */
+  due?: string;
 };
 
 /**
@@ -495,6 +497,11 @@ export function splitTaskInGoals(goals: Goal[], taskId: string, steps: SplitStep
       // 对话里的方案说了哪天做：不早于那天（那天排满了才往后顺延）
       t.notBefore = st.date;
     }
+    // 用户说了「放到某天」：那天就是截止，不会悄悄挪到第二天，也不受每天费脑上限
+    if (st.due) {
+      t.due = st.due;
+      if (!t.notBefore || t.notBefore > st.due) t.notBefore = st.due;
+    }
     prevId = id;
     return t;
   });
@@ -535,6 +542,7 @@ export function cleanSteps(raw: unknown): SplitStep[] {
         startMin: x.startTime ? parseHM(String(x.startTime)) : undefined,
         kind: normalizeKind(x.kind),
         open: typeof x.open === 'boolean' ? x.open : undefined,
+        due: safeDate(x.due) ?? undefined,
       };
     });
   for (let k = 1; k < out.length; k++) if (out[k].date < out[k - 1].date) out[k].date = out[k - 1].date;
@@ -892,6 +900,7 @@ export function applyActions(
             }
           }
           if (date) child.notBefore = date;
+          if (safeDate((a as any).due)) child.due = safeDate((a as any).due) as string;
           child.kind = normalizeKind(a.kind) ?? guessKindOrNull(title) ?? normalizeKind(parent.kind) ?? guessKindOrNull(parent.title) ?? undefined;
           if (normalizeKind(a.kind)) child.kindBy = a.by === 'ai' ? 'ai' : 'me';
           if (typeof a.open === 'boolean') child.clarity = a.open ? 'open' : 'clear';
