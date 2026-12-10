@@ -1756,6 +1756,8 @@ export function mergeIntoExisting(actions: AssistantAction[], state: PlanState):
         (a.taskId && refs.find(r => r.task.id === a.taskId && r.task.split)?.task) ||
         (!a.taskId && a.title ? refs.find(r => r.task.split && normTitle(r.task.title) === normTitle(String(a.title)))?.task : undefined);
       if (parent) {
+        // 大任务的截止改了：跟着改
+        if (a.due && a.due !== parent.due) out.push({ type: 'update_task', taskId: parent.id, due: a.due } as AssistantAction);
         const kids = refs.filter(r => r.task.parentId === parent.id).map(r => r.task);
         let prevKidId: string | undefined;
         for (const st of a.steps as Record<string, any>[]) {
@@ -1793,5 +1795,28 @@ export function mergeIntoExisting(actions: AssistantAction[], state: PlanState):
     }
     out.push(a0);
   }
-  return { actions: out, merged: [...new Set(merged)] };
+  // AI 想「全删了重建」：重建的部分已经改成挪原来那份了，就不能再把原来那份删掉
+  // （不然先删、后挪，挪的全是「找不到这个任务」，结果整个任务没了）
+  const byId = new Map(refs.map(r => [r.task.id, r.task]));
+  const keep = new Set<string>();
+  const keepWithParents = (id?: string) => {
+    let cur = id ? byId.get(id) : undefined;
+    while (cur && !keep.has(cur.id)) {
+      keep.add(cur.id);
+      cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+    }
+  };
+  for (const a of out as Record<string, any>[]) {
+    if (a.type === 'update_task') keepWithParents(a.taskId);
+    if (a.type === 'add_subtask') keepWithParents(a.parentId);
+  }
+  const final = out.filter(a => {
+    const x = a as Record<string, any>;
+    if (x.type === 'delete_task' && keep.has(x.taskId)) {
+      merged.push(byId.get(x.taskId)?.title ?? '');
+      return false;
+    }
+    return true;
+  });
+  return { actions: final, merged: [...new Set(merged.filter(Boolean))] };
 }
