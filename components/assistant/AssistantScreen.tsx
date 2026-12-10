@@ -54,7 +54,8 @@ import PhraseCard from './PhraseCard';
 import { appendBlockLog, buildInsights, habitsForAi, loadBlockLog } from './habits';
 import { SCHEDULE_STALE_EVENT, endedBlocks, loadReviews, reasonSummary } from './followup';
 import { confirmAsync } from '@/components/ui/confirm';
-import { recordProgressLogs, scheduleSummary, stripUnaskedTimes, todayFreeSlots } from './plan-store';
+import { saveScheduleSettings } from '@/components/data/settings';
+import { mergeIntoExisting, recordProgressLogs, scheduleSummary, stripUnaskedTimes, todayFreeSlots } from './plan-store';
 import { HISTORY_APPENDED_EVENT } from './briefing';
 import { DOC_PROMPT, DocAttach, MAX_DOCS, docBlock, docLabel, isDocFile, pickDocFiles, readDoc } from './doc-attach';
 import { allowedRestDays, moveOffRestDays, pinToStatedDay, planViolations, stepOrderViolations, unsplitUnlessAsked } from './plan-rules';
@@ -92,7 +93,13 @@ function historyForAi(h: Msg[]) {
     return { role: m.role, content: base + docs };
   });
 }
-type Proposal = { reply: string; actions: AssistantAction[]; changes: AppliedChange[]; enabled: boolean[] };
+/** workDates：这次说了「那天不休息」的休息日，应用时记进设置 */
+type Proposal = { reply: string; actions: AssistantAction[]; changes: AppliedChange[]; enabled: boolean[]; workDates?: string[] };
+/** 预览 / 应用时带上「临时不休息」的日子 */
+const withWorkDates = (st: PlanState, dates?: string[]): PlanState =>
+  dates?.length && st.settings
+    ? { ...st, settings: { ...st.settings, workDates: [...new Set([...(st.settings.workDates ?? []), ...dates])].filter(d => d >= todayStr()).sort() } }
+    : st;
 
 
 const TYPE_STYLE: Record<string, { color: string; bg: string; label: string }> = {
@@ -607,7 +614,7 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
   const preview = useMemo(() => {
     if (!proposal || !state) return null;
     const chosen = proposal.actions.filter((_, i) => proposal.enabled[i] && proposal.changes[i]?.ok);
-    const { next } = applyActions(state, chosen);
+    const { next } = applyActions(withWorkDates(state, proposal.workDates), chosen);
     return { next, schedule: replan(next), count: chosen.length, chosen };
   }, [proposal, state]);
 
@@ -799,6 +806,8 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
       const se = fresh.settings;
       const WK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
       // 休息日例外：这次的话、引用的那段、最近几条消息里明确说了要在那天做的（「明天也想学」「周日也排上」）
+      let workDates: string[] = [];
+      let mergedNote = '';
       const restOk = allowedRestDays(
         se,
         [
@@ -935,7 +944,14 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
       // 他没说几点，就不用 AI 编的几点：交给排程程序算
       const noTimes0 = stripUnaskedTimes(unsplit.actions as AssistantAction[], text + quoteNote);
       // 说了「放到某天 / 那天做完」：那天就是截止（不会被每天费脑上限挤到第二天）
-      const noTimes = { ...noTimes0, actions: pinToStatedDay(noTimes0.actions, text, todayStr()).actions as AssistantAction[] };
+      // 又建了一遍已有的任务：改成挪已有的那个，不留两份
+      const merged = mergeIntoExisting(pinToStatedDay(noTimes0.actions, text, todayStr()).actions as AssistantAction[], fresh);
+      const noTimes = { ...noTimes0, actions: merged.actions };
+      if (merged.merged.length) mergedNote = `（「${merged.merged.slice(0, 3).join('」「')}」${merged.merged.length > 3 ? '等' : ''}已经有了，这次是把原来那份挪过去，不会多出一份。）`;
+      // 说了「那天不休息 / 都放到那天」：这些休息日这次照常排（应用时记进设置）
+      const recentUser = [text + quoteNote, ...h1.slice(0, -1).filter(m => m.role === 'user').slice(-4).map(m => m.content)].join(' ');
+      const usedDates = new Set(JSON.stringify(merged.actions).match(/\d{4}-\d{2}-\d{2}/g) ?? []);
+      workDates = /不休息|不放假|照常|也排|也要|也学|也做|加班|放到|都放|全放|全部放|全都/.test(recentUser) ? [...restOk].filter(d => usedDates.has(d)) : [];
       // AI 方案里的预估标成「AI 估的」（统计时和你自己估的分开校准）
       result = {
         ...result,
@@ -1017,6 +1033,8 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
       // 每次只给最新的一版：这次有新方案就整个替换上一个；只是提问没给方案，就保留上一个
       const actions = fresh2.length ? fresh2 : carried;
       let reply = result.reply.trim() || (actions.length ? '我拟了一个调整方案，请确认。' : '');
+      if (mergedNote && actions.length) reply += `\n${mergedNote}`;
+      if (workDates.length && actions.length) reply += `\n（${workDates.map(d => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`).join('、')} 这次不休息，照常排；应用后在「设置 → 作息」里能看到、能取消。）`;
       if (reply && fixedTimes.length)
         reply += `\n\n（App 提示：AI 定的 ${[...new Set(fixedTimes)].join('、')} 不符合你的作息或和固定日程撞了，已经自动挪开；具体几点以日历上显示的为准。）`;
       if (reply && unsplit.notes.length)
@@ -1068,7 +1086,7 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
       // 具体几点由排程程序算好，接在后面给他看（AI 自己不编时间）
       if (actions.length) {
         try {
-          const sum = scheduleSummary(fresh, applyActions(fresh, actions).next, actions);
+          const sum = scheduleSummary(withWorkDates(fresh, workDates), applyActions(withWorkDates(fresh, workDates), actions).next, actions);
           if (sum) reply += `\n\n${sum}`;
         } catch {}
       }
@@ -1091,7 +1109,7 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
       ]);
       if (actions.length > 0) {
         const { changes } = applyActions(fresh, actions);
-        setProposal({ reply, actions, changes, enabled: changes.map(c => c.ok) });
+        setProposal({ reply, actions, changes, enabled: changes.map(c => c.ok), workDates });
       } else {
         setProposal(null);
       }
@@ -1173,6 +1191,8 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
         diary: await loadDiaryDays(),
       });
       setUndoableId(undoId);
+      // 这次说了「那天不休息」：记进设置（作息里能看到、能取消）
+      if (proposal?.workDates?.length && preview.next.settings) await saveScheduleSettings(preview.next.settings);
       const sch = await commitState(preview.next);
       // 「记录进展」写进时间记录（复盘里能看到这段只做了多少）
       await recordProgressLogs(preview.chosen);

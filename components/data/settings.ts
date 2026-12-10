@@ -20,6 +20,8 @@ export type ScheduleSettings = {
   maxHighMinPerDay: number;
   /** 手动设的速率系数（实际 ≈ 预估 × 它）；不设 = 按时间记录自动算 */
   speedOverride?: number;
+  /** 临时不休息的休息日（「这周日不休息了」）：这些天照常排任务 */
+  workDates?: string[];
 };
 
 export const DEFAULT_SETTINGS: ScheduleSettings = {
@@ -55,5 +57,6 @@ export function toScheduleOptions(s: ScheduleSettings): Omit<ScheduleOptions, 's
     breakMin: s.breakMin,
     days: s.days,
     maxHighMinPerDay: s.maxHighMinPerDay ?? 180,
+    workDates: s.workDates ?? [],
   };
 }

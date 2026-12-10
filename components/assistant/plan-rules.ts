@@ -14,6 +14,7 @@ export type RuleSettings = {
   breakMin: number;
   playMinPerDay?: number;
   restDayWeekday?: number | null;
+  workDates?: string[];
 };
 
 const WK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -86,6 +87,10 @@ export function allowedRestDays(
   for (let k = 0; k < horizon; k++) {
     const d = addDays(today, k);
     if (weekdayOf(d) !== rd) continue;
+    if (se?.workDates?.includes(d)) {
+      out.add(d);
+      continue;
+    }
     if (sources.some(s => s.text && mentionsDay(s.text, d, s.day))) out.add(d);
   }
   return out;
@@ -314,6 +319,11 @@ export function pinToStatedDay(actions: any[], text: string, today: string): { a
   };
   const out = actions.map(a => {
     if (!a || typeof a !== 'object') return a;
+    // 只写了「截止 = 那天」没写哪天做：放到那天就是那天做
+    if ((a.type === 'add_task' || a.type === 'update_task') && !a.notBefore && typeof a.due === 'string' && days.has(a.due)) {
+      pinned++;
+      return { ...a, notBefore: a.due };
+    }
     if (a.type === 'add_task' || a.type === 'update_task') return pin(a, 'notBefore');
     if (a.type === 'add_subtask') return pin(a, 'date');
     if (a.type === 'split_task' && Array.isArray(a.steps)) return { ...a, steps: a.steps.map((s: any) => pin(s, 'date')) };
