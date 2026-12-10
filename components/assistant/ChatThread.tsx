@@ -2,6 +2,7 @@
  * 「今天」页的对话记录：一条连续的时间线，按天插日期分隔线；默认只显示今天（今天还没聊就显示最近一天），
  * 「看更早的」一天一天往前加载；可以搜索、清空；右键（手机上长按）一条消息：引用 / 记进日记 / 复制。
  */
+import AppliedDays from './AppliedDays';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
@@ -25,6 +26,8 @@ export type ChatMsg = {
   /** AI 追问时给的选项：点一下就当成回答发出去 */
   options?: string[];
   /** 「帮我拆」时 AI 先问的问题：下一句回答会拿去拆这个任务 */
+  /** 「✓ 已应用」：这次方案动到的任务（能在卡片里改哪天做） */
+  appliedIds?: string[];
   breakdownFor?: string;
   breakdownQs?: string[];
 };
@@ -216,6 +219,7 @@ export default function ChatThread({
                   <Text style={styles.undoText}>撤销这次应用（日历和任务恢复到应用前）</Text>
                 </TouchableOpacity>
               ) : null}
+              {m.appliedIds?.length ? <AppliedDays ids={m.appliedIds} /> : null}
               <View style={styles.metaRow}>
                 <Text style={[styles.time, m.role === 'user' && { color: '#BBDEFB' }]}>{timeOf(m.at)}</Text>
                 {/* 右键不方便时点这里也能打开菜单 */}
