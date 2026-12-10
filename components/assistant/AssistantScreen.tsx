@@ -1211,9 +1211,16 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
       setState(preview.next);
       setSchedule(sch);
       setProposal(null);
+      // 这次动到的任务（新加的、改了的、拆出来的步骤）：卡片里能看排在哪天、改哪天做
+      const beforeIds = new Set(state ? allTasks(state.goals).map(r => r.task.id) : []);
+      const touched = new Set<string>();
+      for (const a of preview.chosen as Record<string, any>[]) if (a.taskId) touched.add(a.taskId);
+      const after = allTasks(preview.next.goals).map(r => r.task);
+      for (const t of after) if (!beforeIds.has(t.id) || (t.parentId && touched.has(t.parentId))) touched.add(t.id);
+      const appliedIds = after.filter(t => touched.has(t.id) && !t.split).map(t => t.id);
       saveHistory([
         ...markPending(history, 'applied'),
-        { role: 'assistant', content: `✔ 已应用 ${preview.count} 项调整，排程已更新。`, at: new Date().toISOString(), undoId },
+        { role: 'assistant', content: `✔ 已应用 ${preview.count} 项调整，排程已更新。`, at: new Date().toISOString(), undoId, ...(appliedIds.length ? { appliedIds } : {}) },
       ]);
     } catch (e: any) {
       setError('保存失败：' + (e?.message || e));
