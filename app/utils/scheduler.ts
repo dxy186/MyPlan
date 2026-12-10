@@ -386,11 +386,10 @@ export function generateSchedule(
     // 定了几点的任务也遵守「一次最多专注」：超过就从那个时间起切成几块，中间按「块之间休息」隔开
     const wd = weekdayOf(d);
     let at = task.startMin;
-    // 早于作息的「一天从」：挪到那个时间开始（要更早就去设置里改作息）
+    // 早于作息的「一天从」/ 晚于「一天到」/ 压在玩的时间上：定了几点的是你亲口说的（AI 自己编的时间会被去掉），照你说的排，只标出来
     let earlyNote = '';
-    if (at < opts.dayStartMin) {
-      earlyNote = `原定 ${String(Math.floor(at / 60)).padStart(2, '0')}:${String(at % 60).padStart(2, '0')}，早于你的作息（一天从 ${String(Math.floor(opts.dayStartMin / 60)).padStart(2, '0')}:${String(opts.dayStartMin % 60).padStart(2, '0')} 开始），挪到这里`;
-      at = opts.dayStartMin;
+    if (at < opts.dayStartMin || at >= opts.dayEndMin - (opts.playMinPerDay || 0)) {
+      earlyNote = at < opts.dayStartMin ? '你定的时间，比作息的「一天从」早' : at >= opts.dayEndMin ? '你定的时间，在作息的「一天到」之后' : '你定的时间，占了玩的时间';
     }
     // 和这天已经钉好的任务撞了（两个都定了同一个时间）：顺延到它后面，不叠在一起
     const pinnedThatDay = () => items.filter(i => i.type === 'task' && i.date === d && pinnedIds.has(i.taskId as string));
