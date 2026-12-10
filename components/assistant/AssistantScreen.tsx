@@ -1329,7 +1329,7 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
                     )}
                   </View>
                 )}
-                {c.ok && proposal.enabled[i] && <ProposalEdit action={a as any} onPatch={p => editAction(i, p)} />}
+                {c.ok && proposal.enabled[i] && <ProposalEdit action={a as any} base={base} onPatch={p => editAction(i, p)} />}
               </View>
             );
           })}

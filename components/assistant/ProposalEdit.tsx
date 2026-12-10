@@ -143,7 +143,55 @@ function Row({
   );
 }
 
-export default function ProposalEdit({ action, onPatch }: { action: Any; onPatch: (patch: Any) => void }) {
+export default function ProposalEdit({ action, onPatch, base }: { action: Any; onPatch: (patch: Any) => void; base?: Any }) {
+  // 调整已有任务：哪天做 · 几点 · 截止（没改的显示原来的）
+  if (action.type === 'update_task') {
+    const today = todayStr();
+    const has = (k: string) => Object.prototype.hasOwnProperty.call(action, k);
+    const day: string | undefined = has('notBefore') ? action.notBefore ?? undefined : base?.notBefore;
+    const time: string = has('startTime') ? action.startTime ?? '' : base?.startMin !== undefined ? `${String(Math.floor(base.startMin / 60)).padStart(2, '0')}:${String(base.startMin % 60).padStart(2, '0')}` : '';
+    const due: string | undefined = has('due') ? action.due ?? undefined : base?.due;
+    return (
+      <View style={styles.box}>
+        <View style={styles.row}>
+          <Text style={styles.label}>哪天做</Text>
+          <DateCell
+            value={dateLabel(day)}
+            placeholder="自动排"
+            onCommit={v => {
+              if (!v.trim()) return onPatch({ notBefore: null, onDay: undefined });
+              const d = parseDateInput(v, today);
+              if (!d) return false;
+              onPatch({ notBefore: d, onDay: true });
+            }}
+          />
+          <Text style={styles.week}>{weekLabel(day)}</Text>
+          <Field
+            value={time}
+            placeholder="几点"
+            width={56}
+            onCommit={v => {
+              const t = parseTimeInput(v);
+              if (t === null) return false;
+              onPatch({ startTime: t || null });
+            }}
+          />
+          <Text style={styles.label}>　截止</Text>
+          <DateCell
+            value={dateLabel(due)}
+            placeholder="无"
+            onCommit={v => {
+              if (!v.trim()) return onPatch({ due: null });
+              const d = parseDateInput(v, today);
+              if (!d) return false;
+              onPatch({ due: d });
+            }}
+          />
+          <Text style={styles.week}>{weekLabel(due)}</Text>
+        </View>
+      </View>
+    );
+  }
   if (action.type === 'split_task' && Array.isArray(action.steps)) {
     const steps: Any[] = action.steps;
     const setStep = (i: number, p: Any) => {
