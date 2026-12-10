@@ -122,12 +122,14 @@ export default function CalendarTopBar({ right }: { right?: React.ReactNode } = 
   };
   return (
     <View style={styles.bar}>
+      {/* ▶ 和文字永远在同一行：字太长就在自己那块里换行，不会整块掉到下一行 */}
+      <View style={styles.left}>
       {current?.type === 'task' && current.taskId ? (
         <TouchableOpacity style={styles.play} disabled={busy} onPress={startCurrent} accessibilityLabel="开始计时">
           <Text style={styles.playText}>▶</Text>
         </TouchableOpacity>
       ) : null}
-      <Text style={styles.text}>
+      <Text style={[styles.text, styles.textFill]}>
         {current ? (
           <>
             {current.type === 'task' && current.taskId ? '' : '▶ '}正在：<Text style={styles.strong}>{current.title}</Text>
@@ -138,6 +140,7 @@ export default function CalendarTopBar({ right }: { right?: React.ReactNode } = 
         )}
         {next ? <Text style={styles.meta}>　｜　下一项：{next.title} · {fmtWhen(next)}</Text> : null}
       </Text>
+      </View>
       <EnergyBadge />
       {right}
     </View>
@@ -158,6 +161,8 @@ const styles = StyleSheet.create({
   barTimer: { backgroundColor: '#FFF8E1' },
   barAsk: { backgroundColor: '#E8F5E9' },
   text: { fontSize: 14, color: '#263238', flexShrink: 1, marginRight: 10 },
+  left: { flexDirection: 'row', alignItems: 'flex-start', flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 260 },
+  textFill: { flex: 1, minWidth: 0, paddingTop: 4 },
   strong: { fontWeight: '700', color: '#0D47A1' },
   meta: { fontSize: 13, color: '#607D8B' },
   clock: { fontSize: 15, fontWeight: '700', color: '#1976D2', fontVariant: ['tabular-nums'] },
