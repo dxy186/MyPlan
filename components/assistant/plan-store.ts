@@ -405,6 +405,8 @@ export type AssistantAction =
       energyCost?: EnergyCost;
       /** 这一步哪天做（可省略） */
       date?: string;
+      /** 必须在这天之前（含）做完 */
+      due?: string;
       startTime?: string;
       /** 插在哪一步前面（同一个父任务下已有子任务的 id）；不填 = 加在最后 */
       beforeId?: string;
@@ -900,7 +902,7 @@ export function applyActions(
             }
           }
           if (date) child.notBefore = date;
-          if (safeDate((a as any).due)) child.due = safeDate((a as any).due) as string;
+          if (safeDate(a.due)) child.due = safeDate(a.due) as string;
           child.kind = normalizeKind(a.kind) ?? guessKindOrNull(title) ?? normalizeKind(parent.kind) ?? guessKindOrNull(parent.title) ?? undefined;
           if (normalizeKind(a.kind)) child.kindBy = a.by === 'ai' ? 'ai' : 'me';
           if (typeof a.open === 'boolean') child.clarity = a.open ? 'open' : 'clear';
@@ -1269,7 +1271,9 @@ export function buildContext(
       if (se.days > 0) extra.push(`自动排程只往后排 ${se.days} 天`);
       if (extra.length) lines.push(`作息（续）：${extra.join('；')}。`);
     }
-    if (rd !== null && rd !== undefined) lines.push(`缓冲日：每${WEEKDAY_CN[rd]}（自动排程这天不排任务；用户明确要在这天做的照常写这天的 date，最好带 startTime）`);
+    if (rd !== null && rd !== undefined) lines.push(`缓冲日：每${WEEKDAY_CN[rd]}（自动排程这天不排任务；用户明确要在这天做的照常写这天的 date）`);
+    const wds = (se?.workDates ?? []).filter(d => d >= today);
+    if (wds.length) lines.push(`临时不休息（照常排任务）：${wds.join('、')}`);
   }
   if (habits) lines.push(habits);
   const gold = goldenSlots(predictCurve(state.energyLogs, today)).map(slotLabel);
@@ -1690,4 +1694,86 @@ export async function setTaskClarity(taskId: string, clarity: 'clear' | 'open') 
   if (!t) return;
   t.clarity = clarity;
   await commitState(state);
+}
+
+// ---------------------------------------------------------------------------
+// 方案里「又建了一遍」已有的任务：改成挪已有的，不留两份
+// ---------------------------------------------------------------------------
+const normTitle = (t: string) => t.replace(/[\s：:，,。.、（）()\-–—~～「」"'！!？?]/g, '').toLowerCase();
+/** 「3540 PPT 第 17–20 页：逐页过一遍」→ 用冒号前面那段（带数字、够具体时）当身份 */
+function titleKey(t: string) {
+  const head = t.split(/[：:]/)[0];
+  const h = normTitle(head);
+  return /\d/.test(h) && h.length >= 4 ? h : normTitle(t);
+}
+
+export function mergeIntoExisting(actions: AssistantAction[], state: PlanState): { actions: AssistantAction[]; merged: string[] } {
+  const refs = allTasks(state.goals);
+  const merged: string[] = [];
+  const findPending = (title: string, parentId?: string) =>
+    refs.find(r => !r.task.split && titleKey(r.task.title) === titleKey(title) && (parentId === undefined || r.task.parentId === parentId))?.task;
+  const upd = (t: PlanTask, x: Record<string, any>, by?: 'ai' | 'me'): AssistantAction => {
+    const a: Record<string, any> = { type: 'update_task', taskId: t.id };
+    if (x.date || x.notBefore) a.notBefore = x.date || x.notBefore;
+    if (x.due) a.due = x.due;
+    if (x.startTime) a.startTime = x.startTime;
+    if (x.estimateMin && t.done === false) a.estimateMin = x.estimateMin;
+    if (by) a.by = by;
+    return a as AssistantAction;
+  };
+  const out: AssistantAction[] = [];
+  for (const a0 of actions) {
+    const a = a0 as Record<string, any>;
+    if (a.type === 'add_task' && a.title) {
+      const t = findPending(String(a.title));
+      if (t) {
+        merged.push(t.title);
+        if (!t.done) out.push(upd(t, a, a.by));
+        continue;
+      }
+    }
+    if (a.type === 'split_task' && Array.isArray(a.steps)) {
+      // 拆的是已经拆过的大任务（同名或同 id）：步骤对上已有子任务的就挪那个子任务，对不上的才新加
+      const parent =
+        (a.taskId && refs.find(r => r.task.id === a.taskId && r.task.split)?.task) ||
+        (!a.taskId && a.title ? refs.find(r => r.task.split && normTitle(r.task.title) === normTitle(String(a.title)))?.task : undefined);
+      if (parent) {
+        const kids = refs.filter(r => r.task.parentId === parent.id).map(r => r.task);
+        let prevKidId: string | undefined;
+        for (const st of a.steps as Record<string, any>[]) {
+          const k = kids.find(x => titleKey(x.title) === titleKey(String(st.title ?? '')));
+          if (k) {
+            merged.push(k.title);
+            if (!k.done) out.push(upd(k, st, a.by));
+            prevKidId = k.id;
+          } else {
+            out.push({ type: 'add_subtask', parentId: parent.id, title: st.title, estimateMin: st.estimateMin, energyCost: st.energyCost, date: st.date, due: st.due, startTime: st.startTime, by: a.by } as unknown as AssistantAction);
+          }
+        }
+        void prevKidId;
+        continue;
+      }
+      // 新的大任务，但有几步其实已经是别处的任务：那几步不再新建
+      const steps = (a.steps as Record<string, any>[]).filter(st => {
+        const t = findPending(String(st.title ?? ''));
+        if (!t) return true;
+        merged.push(t.title);
+        if (!t.done) out.push(upd(t, st, a.by));
+        return false;
+      });
+      if (!steps.length) continue;
+      out.push({ ...(a as object), steps } as AssistantAction);
+      continue;
+    }
+    if (a.type === 'add_subtask' && a.parentId && a.title) {
+      const t = findPending(String(a.title), String(a.parentId));
+      if (t) {
+        merged.push(t.title);
+        if (!t.done) out.push(upd(t, a, a.by));
+        continue;
+      }
+    }
+    out.push(a0);
+  }
+  return { actions: out, merged: [...new Set(merged)] };
 }

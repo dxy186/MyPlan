@@ -81,6 +81,8 @@ export type ScheduleOptions = {
   breakMin: number; // 时间盒之间的休息，推荐 10
   playMinPerDay: number; // 每天强制"玩"的分钟数
   restDayWeekday?: number; // 每周缓冲日（0-6），当天不排任务
+  /** 临时不休息的休息日：照常排 */
+  workDates?: string[];
   speedFactor: number; // 速率校准系数（来自时间记录）
   /** 第一天从这个时刻（分钟）之后才排任务，用于「从现在开始重排」 */
   notBeforeMin?: number;
@@ -294,7 +296,7 @@ export function generateSchedule(
   const restBusy = new Map<string, Interval[]>();
 
   // 缓冲日（默认周日）本来不排任务；但用户明确说了「那天做」的任务（开始日正好是这天），照样排进去，别的任务不进来
-  const isRestDay = (d: string) => opts.restDayWeekday !== undefined && weekdayOf(d) === opts.restDayWeekday;
+  const isRestDay = (d: string) => opts.restDayWeekday !== undefined && weekdayOf(d) === opts.restDayWeekday && !opts.workDates?.includes(d);
   const openRest = new Set(tasks.filter(t => t.notBefore && isRestDay(t.notBefore)).map(t => t.notBefore as string));
 
   const gapsFor = (d: string): Interval[] => {
@@ -593,7 +595,7 @@ export function generateSchedule(
   // 容量与风险
   let capacityMin = 0;
   for (const d of days) {
-    const isRest = opts.restDayWeekday !== undefined && weekdayOf(d) === opts.restDayWeekday;
+    const isRest = opts.restDayWeekday !== undefined && weekdayOf(d) === opts.restDayWeekday && !opts.workDates?.includes(d);
     if (isRest) continue;
     const wd = weekdayOf(d);
     let busy = opts.playMinPerDay;

@@ -6,7 +6,7 @@ import { ActivityIndicator, Linking, ScrollView, StyleSheet, Text, TextInput, To
 
 import { AiConfig, callChat, getAiConfig, listModels, profileOf, saveAiProfile } from '@/app/utils/ai';
 import { PROVIDERS, ProviderId, providerOf } from '@/app/utils/ai-providers';
-import { KEYS, hmToMinutes, loadJSON, minutesToHM } from '@/app/utils/planning';
+import { KEYS, hmToMinutes, loadJSON, minutesToHM, todayStr } from '@/app/utils/planning';
 import {
   ReminderSettings,
   loadReminderSettings,
@@ -104,6 +104,20 @@ function ScheduleSettingsPanel() {
               </TouchableOpacity>
             ))}
           </View>
+          {(s.workDates ?? []).filter(d => d >= todayStr()).length ? (
+            <View style={[styles.chips, { marginTop: 6 }]}>
+              <Text style={styles.muted}>临时不休息：</Text>
+              {(s.workDates ?? [])
+                .filter(d => d >= todayStr())
+                .map(d => (
+                  <TouchableOpacity key={d} style={styles.chip} onPress={() => setS({ ...s, workDates: (s.workDates ?? []).filter(x => x !== d) })}>
+                    <Text style={styles.chipText}>
+                      {Number(d.slice(5, 7))}/{Number(d.slice(8, 10))} ✕
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+            </View>
+          ) : null}
         </Field>
         <Field label="一次最多专注" hint="大任务会被切成不超过这么长的块">
           <TextInput style={[styles.input, styles.short]} value={String(s.maxFocusMin)} onChangeText={v => setS({ ...s, maxFocusMin: num(v) })} keyboardType="number-pad" />
