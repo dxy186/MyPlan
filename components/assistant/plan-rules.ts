@@ -331,3 +331,50 @@ export function pinToStatedDay(actions: any[], text: string, today: string): { a
   });
   return { actions: out, pinned };
 }
+
+// ---------------------------------------------------------------------------
+// AI 回复文字里自己编的钟点：你没说几点时删掉，几点只看 App 排的那一份
+// ---------------------------------------------------------------------------
+const T = String.raw`\d{1,2}\s*[:：]\s*\d{2}`;
+const DAYPART = String.raw`(?:凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|今晚|明早|明晚)?\s*`;
+// 「一点」也常是「一点点」的意思：汉字的钟点要带「上午 / 下午…」或「半 / 钟 / 整」才算
+const CN_HOUR = String.raw`(?:\d{1,2}\s*点(?:半|一刻|三刻|\s*\d{1,2}\s*分)?|(?<=(?:凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|今晚|明早|明晚)\s*)[一二三四五六七八九十两]{1,3}点(?:半)?|[一二三四五六七八九十两]{1,3}点(?:半|钟|整))`;
+/** 「09:30–10:50」「9:30 到 10:50」「下午 3 点到 5 点」这类时间段 */
+const RANGE_RE = new RegExp(String.raw`\*{0,2}${DAYPART}(?:${T}|${CN_HOUR})\s*(?:[-–—~～至到]|-{1,2})\s*(?:${DAYPART})?(?:${T}|${CN_HOUR})\*{0,2}`, 'g');
+/** 单个钟点：「09:30」「下午 3 点」「3 点半」 */
+const POINT_RE = new RegExp(String.raw`${DAYPART}(?:${T}|${CN_HOUR})`);
+
+export function stripReplyTimes(reply: string, userText: string, clockRe: RegExp): { text: string; stripped: number } {
+  if (!reply || clockRe.test(userText)) return { text: reply, stripped: 0 };
+  let stripped = 0;
+  const lines = reply.split('\n').map(line => {
+    // 时间段：去掉时间，留下做什么（「- **09:30–10:50** 第 21–24 页」→「- 第 21–24 页」）
+    let l = line.replace(RANGE_RE, () => {
+      stripped++;
+      return '';
+    });
+    // 还剩单个钟点的句子：整句去掉（留半句话会读不通）
+    if (POINT_RE.test(l)) {
+      const parts = l.split(/(?<=[。！？!?；;])/);
+      const kept = parts.filter(p => {
+        if (!POINT_RE.test(p)) return true;
+        stripped++;
+        return false;
+      });
+      l = kept.join('');
+    }
+    // 收拾残留的标点 / 空 bullet
+    if (l === line) return l;
+    return l
+      .replace(/^(\s*(?:[-•]|\*(?=\s)))\s*[，,：:\s]*/, '$1 ')
+      .replace(/——\s+/g, '——')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/（\s*）|\(\s*\)/g, '');
+  });
+  const out = lines
+    .filter((l, i) => !(lines[i] !== reply.split('\n')[i] && /^\s*([-•*]\s*)?[，,。：:\s*]*$/.test(l)))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return { text: out, stripped };
+}
