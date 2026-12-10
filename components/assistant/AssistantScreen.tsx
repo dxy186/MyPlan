@@ -340,7 +340,8 @@ function understoodOf(r: unknown): string {
 }
 
 /** 这句话像不像要排程 / 拆任务（用排程模型），还是普通聊天（用快的模型） */
-const PLAN_RE = /排|安排|计划|规划|拆|日程|今天|明天|后天|周[一二三四五六日天末]|几点|做完|没做|推迟|顺延|提前|截止|ddl|DDL|任务|作业|考试|复习|pre|报告|论文|加个|删掉|挪|改到/;
+// 只有真的要「重新排 / 拆 / 规划」时才用排程模型（慢但准）；「做完了」「加个任务」这类日常更新用快的
+const PLAN_RE = /排一下|排程|重新排|帮我排|怎么排|安排|计划|规划|拆|日程|顺延|推迟|提前|来不及|赶不上|ddl|DDL|截止|这周|下周|周末|假期|考试周/;
 
 /** AI 追问时给的可点选项（「问一个关键问题」） */
 function askOptionsOf(r: unknown): string[] {
@@ -835,7 +836,7 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
       const aiOpts = pics.length
         ? visionOpts(cfg.visionModel)
         : cfg.planModel && (ds.length || PLAN_RE.test(text + quoteNote))
-          ? { model: cfg.planModel }
+          ? { model: cfg.planModel, think: cfg.planThink ?? 'low' }
           : undefined;
       let result = norm(await callChatJSON<unknown>(msgs, aiOpts));
       // 回了个空的、或者只回「好的 / 收到」却什么都没做（多半是没听懂）：让它认真理解后再答一次

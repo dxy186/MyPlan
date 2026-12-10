@@ -155,6 +155,7 @@ function AiSettingsPanel() {
   const [model, setModel] = useState('');
   const [visionModel, setVisionModel] = useState('');
   const [planModel, setPlanModel] = useState('');
+  const [planThink, setPlanThink] = useState<'off' | 'low' | 'high' | 'max'>('low');
   const [show, setShow] = useState(false);
   const [msg, setMsg] = useState('');
   const [testing, setTesting] = useState(false);
@@ -171,6 +172,7 @@ function AiSettingsPanel() {
     setModel(p.model);
     setVisionModel(p.visionModel);
     setPlanModel(p.planModel ?? '');
+    setPlanThink(p.planThink ?? 'low');
     setModels(null);
     setModelFilter('');
   };
@@ -189,6 +191,7 @@ function AiSettingsPanel() {
     model: model.trim() || prov.model,
     visionModel: visionModel.trim() || prov.visionModel || model.trim(),
     planModel: planModel.trim(),
+    planThink,
   });
   const save = async () => {
     if (pid === 'custom' && !apiUrl.trim()) {
@@ -284,19 +287,28 @@ function AiSettingsPanel() {
             </TouchableOpacity>
           ) : null}
         </Field>
-        <Field label="模型" hint="平常聊天用的模型（DeepSeek 用 deepseek-chat 就好）；想让排程更准，在下面「排程模型」填推理模型">
+        <Field label="模型" hint="平常聊天、记进展、加任务用的模型，要快。DeepSeek 推荐 deepseek-v4-flash（App 会让它不思考直接答）">
           <TextInput style={[styles.input, { width: 260 }]} value={model} onChangeText={setModel} placeholder={prov.model || '模型名'} placeholderTextColor="#aaa" autoCapitalize="none" />
           <TouchableOpacity onPress={() => { setPickFor('model'); fetchModels(); }}>
             <Text style={styles.link}>获取模型列表</Text>
           </TouchableOpacity>
         </Field>
-        <Field label="排程模型" hint="可选：排程、拆任务、读文档时改用这个（更准但更慢），闲聊还用上面的。DeepSeek 推荐填 deepseek-reasoner；空着 = 都用上面那个">
-          <TextInput style={[styles.input, { width: 260 }]} value={planModel} onChangeText={setPlanModel} placeholder={pid === 'deepseek' ? '比如 deepseek-reasoner' : '可空'} placeholderTextColor="#aaa" autoCapitalize="none" />
-          {pid === 'deepseek' && !planModel ? (
-            <TouchableOpacity onPress={() => setPlanModel('deepseek-reasoner')}>
-              <Text style={styles.link}>用 deepseek-reasoner</Text>
+        <Field label="排程模型" hint="可选：只在「帮我排 / 拆 / 规划 / 赶不上了」和读文档时用。DeepSeek 推荐 deepseek-v4-pro + 思考「低」：比平时慢一点，但想得更清楚；空着 = 都用上面那个">
+          <TextInput style={[styles.input, { width: 260 }]} value={planModel} onChangeText={setPlanModel} placeholder={pid === 'deepseek' ? '比如 deepseek-v4-pro' : '可空'} placeholderTextColor="#aaa" autoCapitalize="none" />
+          {pid === 'deepseek' && planModel !== 'deepseek-v4-pro' ? (
+            <TouchableOpacity onPress={() => setPlanModel('deepseek-v4-pro')}>
+              <Text style={styles.link}>用 deepseek-v4-pro</Text>
             </TouchableOpacity>
           ) : null}
+        </Field>
+        <Field label="排程时思考" hint="越高越准、越慢：不思考 ≈ 几秒；低 ≈ 十几秒；高 ≈ 半分钟到一分钟（只对 DeepSeek V4 这类能开关思考的模型有用）">
+          <View style={{ flexDirection: 'row', gap: 6 }}>
+            {(['off', 'low', 'high'] as const).map(v => (
+              <TouchableOpacity key={v} style={[styles.chip, planThink === v && styles.chipOn]} onPress={() => setPlanThink(v)}>
+                <Text style={[styles.chipText, planThink === v && styles.chipTextOn]}>{v === 'off' ? '不思考' : v === 'low' ? '低（推荐）' : '高'}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
         </Field>
         <Field label="看图模型" hint="给 AI 发截图时用，要选支持图片输入的模型">
           <TextInput style={[styles.input, { width: 260 }]} value={visionModel} onChangeText={setVisionModel} placeholder={prov.visionModel || '可以和上面一样'} placeholderTextColor="#aaa" autoCapitalize="none" />

@@ -10,7 +10,8 @@ import { KEYS, loadJSON, saveJSON } from './planning';
 
 import { PROVIDERS, ProviderId, modelsUrlOf, providerOf } from './ai-providers';
 
-export type AiProfile = { apiUrl: string; apiKey: string; model: string; visionModel: string; planModel?: string };
+export type ThinkLevel = 'off' | 'low' | 'high' | 'max';
+export type AiProfile = { apiUrl: string; apiKey: string; model: string; visionModel: string; planModel?: string; planThink?: ThinkLevel };
 
 export type AiConfig = {
   provider: ProviderId;
@@ -19,8 +20,10 @@ export type AiConfig = {
   model: string;
   /** 看图用的模型（要支持图片输入） */
   visionModel?: string;
-  /** 排程 / 拆任务用的模型（可选，比如推理模型 deepseek-reasoner）；空 = 和 model 一样 */
+  /** 排程 / 拆任务用的模型（可选，比如 deepseek-v4-pro）；空 = 和 model 一样 */
   planModel?: string;
+  /** 排程模型的思考强度（DeepSeek V4 这类可开关思考的模型）：off / low / high / max，默认 low */
+  planThink?: ThinkLevel;
   /** 每个服务商各自的地址 / Key / 模型，切换时不用重填 */
   profiles?: Partial<Record<ProviderId, Partial<AiProfile>>>;
 };
@@ -37,6 +40,7 @@ export function profileOf(saved: Partial<AiConfig>, id: ProviderId): AiProfile {
     model: (sp.model ?? legacy.model ?? '').trim() || p.model,
     visionModel: (sp.visionModel ?? legacy.visionModel ?? '').trim() || p.visionModel || (sp.model ?? '').trim() || p.model,
     planModel: (sp.planModel ?? '').trim(),
+    planThink: (['off', 'low', 'high', 'max'] as const).includes(sp.planThink as ThinkLevel) ? (sp.planThink as ThinkLevel) : 'low',
   };
 }
 
@@ -137,9 +141,18 @@ export function isReasoningModel(model?: string): boolean {
   return /reason|(^|[-/])r1\b|thinking|(^|[-/])o[134](-|$)|qwq/i.test(model || '');
 }
 
+/**
+ * DeepSeek V4（deepseek-v4-pro / deepseek-v4-flash / deepseek-flash …）默认是「先思考再回答」，
+ * 每次都要多等很久，想的过程还占 max_tokens，常常想完就没地方写答案（于是返回空）。
+ * 所以我们每次都明确告诉它想不想：平时不想（快），排程按设置里的强度想。
+ */
+export function isSwitchableThinking(model?: string): boolean {
+  return /^deepseek-(v\d|flash|pro)/i.test(model || '');
+}
+
 export async function callChat(
   messages: ChatMessage[],
-  opts?: { temperature?: number; maxTokens?: number; model?: string; extra?: Record<string, unknown>; config?: AiConfig }
+  opts?: { temperature?: number; maxTokens?: number; model?: string; extra?: Record<string, unknown>; config?: AiConfig; think?: ThinkLevel }
 ): Promise<string> {
   const cfg = opts?.config ?? (await getAiConfig());
   if (!cfg.apiUrl) throw new Error('还没填接口地址：到「⚙️ 设置 → 🤖 AI」里填。');
@@ -152,9 +165,13 @@ export async function callChat(
       messages,
       // 推理模型（deepseek-reasoner、o1/o3、R1、*-thinking）：先想再答，想的过程也算在 max_tokens 里，
       // 所以给大一点，免得想完就没地方写答案；它们也不支持 temperature
-      ...(isReasoningModel(opts?.model || cfg.model)
-        ? { max_tokens: Math.max(opts?.maxTokens ?? 4000, 20000) }
-        : { temperature: opts?.temperature ?? 0.7, max_tokens: opts?.maxTokens ?? 4000 }),
+      ...(isSwitchableThinking(opts?.model || cfg.model)
+        ? opts?.think && opts.think !== 'off'
+          ? { thinking: { type: 'enabled' }, reasoning_effort: opts.think, max_tokens: Math.max(opts?.maxTokens ?? 4000, 24000) }
+          : { thinking: { type: 'disabled' }, temperature: opts?.temperature ?? 0.7, max_tokens: opts?.maxTokens ?? 4000 }
+        : isReasoningModel(opts?.model || cfg.model)
+          ? { max_tokens: Math.max(opts?.maxTokens ?? 4000, 20000) }
+          : { temperature: opts?.temperature ?? 0.7, max_tokens: opts?.maxTokens ?? 4000 }),
       ...(opts?.extra ?? {}),
     })
   );
@@ -289,8 +306,8 @@ export function parseLooseJSON<T>(text: string): T | null {
 /** 最近一次 callChatJSON 的模型原文（解析出来没有内容时，调用方可以拿它兜底显示） */
 export let lastJSONRaw = '';
 
-export async function callChatJSON<T>(messages: ChatMessage[], opts?: { model?: string; extra?: Record<string, unknown> }): Promise<T> {
-  const base = { temperature: 0.3, maxTokens: 6000, model: opts?.model };
+export async function callChatJSON<T>(messages: ChatMessage[], opts?: { model?: string; extra?: Record<string, unknown>; think?: ThinkLevel }): Promise<T> {
+  const base = { temperature: 0.3, maxTokens: 6000, model: opts?.model, think: opts?.think };
   let text: string;
   try {
     text = await callChat(messages, { ...base, extra: { response_format: { type: 'json_object' }, ...(opts?.extra ?? {}) } });
