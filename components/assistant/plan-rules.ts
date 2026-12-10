@@ -96,6 +96,20 @@ export function allowedRestDays(
   return out;
 }
 
+/** 这句话里有没有亲口说这个钟点（7:00、7点、7点半、19:30、晚上 7 点…） */
+export function saidClock(text: string, min: number): boolean {
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  const hs = [h, h > 12 ? h - 12 : h];
+  for (const x of hs) {
+    if (new RegExp(String.raw`(^|[^\d])${x}\s*[:：]\s*${String(m).padStart(2, '0')}`).test(text)) return true;
+    if (m === 0 && new RegExp(String.raw`(^|[^\d])${x}\s*点(?!半|\d)`).test(text)) return true;
+    if (m === 30 && new RegExp(String.raw`(^|[^\d])${x}\s*点半`).test(text)) return true;
+    if (m && new RegExp(String.raw`(^|[^\d])${x}\s*点\s*${m}\s*分?`).test(text)) return true;
+  }
+  return false;
+}
+
 /** 方案违反了哪些作息设置（给 AI 看的话） */
 export function planViolations(
   actions: unknown[],
@@ -114,7 +128,8 @@ export function planViolations(
     if (s.step && s.minutes > se.maxFocusMin && s.startTime)
       out.push(`「${s.label}」一段 ${s.minutes} 分钟，超过一次最多专注 ${se.maxFocusMin} 分钟：拆成每步不超过 ${se.maxFocusMin} 分钟的几步，步与步之间至少隔 ${se.breakMin} 分钟`);
     const st = toMin(s.startTime);
-    if (st !== null) {
+    // 用户亲口说的时间：哪怕早于作息、压在玩的时间上，也照他说的来
+    if (st !== null && !saidClock(userText, st)) {
       if (st < se.dayStartMin) out.push(`「${s.label}」${s.startTime} 开始，早于一天开始的 ${minutesToHM(se.dayStartMin)}`);
       const len = Math.min(s.minutes || 0, se.maxFocusMin);
       if (st + len > lastEnd)

@@ -973,10 +973,15 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
       const movedRest = moveOffRestDays(fresh2, se, text, todayStr(), restOk);
       // 兜底：AI 定的开始时间早于作息，直接改成作息开始的时间，并在回复里说明
       const fixedTimes: string[] = [];
+      // AI 自己挑的时间早于作息：挪到「一天从」；你这句话里亲口说了的照你说的来
+      const saidTime = (hm: string) => {
+        const [h, m] = hm.split(':').map(Number);
+        return text.includes(hm) || text.includes(`${h}点${m ? (m === 30 ? '半' : `${m}`) : ''}`) || text.includes(`${h}:${String(m).padStart(2, '0')}`);
+      };
       if (se) {
         const early = (t: unknown) => {
           const m = typeof t === 'string' ? t.match(/^(\d{1,2})[:：](\d{2})$/) : null;
-          return m ? Number(m[1]) * 60 + Number(m[2]) < se.dayStartMin : false;
+          return m ? Number(m[1]) * 60 + Number(m[2]) < se.dayStartMin && !saidTime(`${Number(m[1])}:${m[2]}`) && !saidTime(t as string) : false;
         };
         const startHM = minutesToHM(se.dayStartMin);
         for (const a of fresh2 as any[]) {
