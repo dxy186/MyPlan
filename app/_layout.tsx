@@ -5,7 +5,7 @@ import DeleteUndoHost from '../components/assistant/DeleteUndoHost';
 import ActualTimeHost from '../components/assistant/ActualTimeHost';
 import ClassifyHost from '../components/assistant/ClassifyHost';
 import CarryAlertHost from '../components/assistant/CarryAlertHost';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 
 import AssistantScreen, { FOCUS_ASSISTANT_EVENT } from '../components/assistant/AssistantScreen';
@@ -60,6 +60,14 @@ function cardOverrideCss(alpha: number): string {
   return out.join('\n');
 }
 
+const RELOAD_PAGE_KEY = '@myplan__reload_page';
+function reloadApp(page: string) {
+  try {
+    sessionStorage.setItem(RELOAD_PAGE_KEY, page);
+  } catch {}
+  window.location.reload();
+}
+
 const NAVS = [
   { name: '日历', key: 'calendar', icon: '📅' },
   { name: '今天', key: 'today', icon: '🏠' },
@@ -70,7 +78,31 @@ const NAVS = [
 ];
 
 export default function RootLayout() {
-  const [activeKey, setActiveKey] = useState('calendar');
+  // 刷新后回到刷新前那一页
+  const [activeKey, setActiveKey] = useState(() => {
+    try {
+      const k = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(RELOAD_PAGE_KEY) : null;
+      if (k) sessionStorage.removeItem(RELOAD_PAGE_KEY);
+      return k && NAVS.some(n => n.key === k) ? k : 'calendar';
+    } catch {
+      return 'calendar';
+    }
+  });
+  const activeKeyRef = useRef(activeKey);
+  activeKeyRef.current = activeKey;
+  // F5 / Ctrl+R：刷新（桌面版没有菜单栏，自己接）
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.addEventListener) return;
+    const on = (e: KeyboardEvent) => {
+      if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'r' || e.key === 'R'))) {
+        e.preventDefault();
+        reloadApp(activeKeyRef.current);
+      }
+    };
+    window.addEventListener('keydown', on);
+    return () => window.removeEventListener('keydown', on);
+  }, []);
+
   // 第一次打开 AI 页以后就一直挂着
   const [aiMounted, setAiMounted] = useState(false);
   useEffect(() => {
@@ -356,6 +388,16 @@ export default function RootLayout() {
             </TouchableOpacity>
           );
         })}
+        <View style={{ flex: 1 }} />
+        {/* 像网页一样刷新（F5 / Ctrl+R 也行）：卡住、显示不对时点一下，回到现在这一页 */}
+        <TouchableOpacity
+          style={[styles.navItem, collapsed && styles.navItemCollapsed]}
+          onPress={() => reloadApp(activeKey)}
+          accessibilityLabel="刷新"
+        >
+          <Text style={[styles.navIcon, collapsed && { marginRight: 0 }]}>🔄</Text>
+          {!collapsed && <Text style={[styles.navText, { color: skin.navText }]}>刷新</Text>}
+        </TouchableOpacity>
       </View>
       <View nativeID="myplan-content" style={[styles.content, { backgroundColor: contentBg }, width < 700 && { padding: 16 }, activeKey === 'calendar' && width >= 700 && { paddingHorizontal: 12, paddingBottom: 8 }, activeKey === 'ai' && { paddingBottom: 12, paddingTop: 16 }]}>
         {activeKey !== 'ai' ? (
