@@ -554,17 +554,23 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
     // 错过 / 顺延 / 赶不上截止的提醒统一由 CarryAlertHost 弹窗（在哪个页面都能看到）
   }, []);
 
-  // 有任务块刚结束（后台提醒服务发出的信号）或别处改了数据（比如拆解）：刷新
+  // 别处改了数据（比如拆解、在日历上改）：只重新读一遍显示，不再重排保存。
+  // （以前这里会重排 → 保存 → 又发出「数据变了」→ 又重排…… 一直空转，整个 App 变卡，日历格子点不开）
+  const reloadView = useCallback(async () => {
+    setState(await loadPlanState());
+    setSchedule(await loadJSON<ScheduleResult | null>(KEYS.schedule, null));
+  }, []);
+  // 有任务块刚结束（后台提醒服务发出的信号）：从现在起重排一次
   useEffect(() => {
     if (Platform.OS !== 'web') return;
     const onStale = () => reload();
     window.addEventListener(SCHEDULE_STALE_EVENT, onStale);
-    window.addEventListener(DATA_CHANGED_EVENT, onStale);
+    window.addEventListener(DATA_CHANGED_EVENT, reloadView);
     return () => {
       window.removeEventListener(SCHEDULE_STALE_EVENT, onStale);
-      window.removeEventListener(DATA_CHANGED_EVENT, onStale);
+      window.removeEventListener(DATA_CHANGED_EVENT, reloadView);
     };
-  }, [reload]);
+  }, [reload, reloadView]);
 
   useEffect(() => {
     reload();
