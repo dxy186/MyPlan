@@ -1,6 +1,7 @@
 /**
  * 今天页的跟进卡片：正在做 / 下一项、到点提醒开关、自动补排、早上计划、晚上复盘
  */
+import { ENERGY_LEVELS, openEnergyPlan } from './energy-plan';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
@@ -130,46 +131,18 @@ export function NowNextCard({ schedule }: { schedule: ScheduleResult | null }) {
 // ---------------------------------------------------------------------------
 // 一键记精力（3 小时内没打过卡时出现）
 // ---------------------------------------------------------------------------
-const QUICK_ENERGY: { label: string; score: number }[] = [
-  { label: '😴 有点累', score: 3 },
-  { label: '🙂 一般', score: 6 },
-  { label: '💪 精力好', score: 8.5 },
-];
-
-export function EnergyQuick({ state, onLogged, onNote }: { state: PlanState; onLogged: (logs: EnergyLog[]) => void; onNote?: (t: string) => void }) {
+export function EnergyQuick({ state }: { state: PlanState; onLogged?: (logs: EnergyLog[]) => void; onNote?: (t: string) => void }) {
   const recent = state.energyLogs.some(l => Date.now() - new Date(l.createdAt).getTime() < 3 * 3600 * 1000);
   if (recent) return null;
-  const log = async (score: number) => {
-    const now = new Date();
-    const entry: EnergyLog = {
-      id: randomId(),
-      date: todayStr(),
-      slot: slotOfMinute(now.getHours() * 60 + now.getMinutes()),
-      sleepQuality: score,
-      physical: score,
-      emotional: score,
-      cognitive: score,
-      meaning: score,
-      score,
-      note: '今天页一键记录',
-      createdAt: now.toISOString(),
-    };
-    const next = [entry, ...state.energyLogs];
-    await saveJSON(KEYS.energyLogs, next);
-    onLogged(next);
-    // 按此刻的精力重新排今天：低就把难的往后挪，高就把难的往前提
-    const msg = await afterEnergyLogged();
-    if (msg) onNote?.(msg);
-  };
   return (
     <View style={styles.energyRow}>
-      <Text style={styles.energyLabel}>现在精力怎么样？</Text>
-      {QUICK_ENERGY.map(e => (
-        <TouchableOpacity key={e.label} style={styles.energyChip} onPress={() => log(e.score)}>
+      <Text style={styles.energyLabel}>现在：</Text>
+      {ENERGY_LEVELS.map(e => (
+        <TouchableOpacity key={e.v} style={styles.energyChip} onPress={() => openEnergyPlan(e.v)}>
           <Text style={styles.energyChipText}>{e.label}</Text>
         </TouchableOpacity>
       ))}
-      <Text style={styles.energyHint}>（用来挑任务和排时段；详细打卡在「复盘 → 今日记录」）</Text>
+      <Text style={styles.energyHint}>（点了会按你现在的状态，出一个调整接下来子任务的方案）</Text>
     </View>
   );
 }

@@ -203,42 +203,28 @@ export function lowEnergyDeferrals(state: PlanState, now = new Date()): PlanTask
 
 /** 打完精力卡后：重新排程，并返回一句给用户看的说明（精力一般时返回空字符串） */
 export async function afterEnergyLogged(): Promise<string> {
-  const st = await loadPlanState();
-  await commitState(st);
-  const e = energyNow(st.energyLogs);
-  if (!e) return '';
-  if (e.score <= ENERGY_LOW) {
-    const moved = lowEnergyDeferrals(st);
-    return moved.length
-      ? `🔋 精力偏低（${e.score} 分）：今天剩下的 ${moved.length} 个费脑的任务（${moved
-          .slice(0, 3)
-          .map(t => `「${t.title}」`)
-          .join('、')}${moved.length > 3 ? ' 等' : ''}）先挪到明天以后，今天只排轻松的。截止就是今天的照常留着。缓过来了再打一次卡，就会排回来。`
-      : `🔋 精力偏低（${e.score} 分）：今天剩下的时间只排轻松的事，费脑的往后放。`;
-  }
-  if (e.score >= ENERGY_HIGH) return `⚡ 状态不错（${e.score} 分）：费脑的任务会优先排在接下来这段时间，趁现在先做难的。`;
+  // 精力怎么影响排程，改成出方案（energy-plan.ts 的 openEnergyPlan，确认才生效）；这里只刷新
+  await commitState(await loadPlanState());
   return '';
 }
 
 /**
- * 今天费脑任务的上限：按今天的精力打折。
- * 依据：最近一次精力打卡（5 小时内）或今天的早安卡；都没有就用设置里的上限。
+ * 今天费脑任务的上限：设置里的「每天费脑的最多」。
  */
 export function highCapToday(state: Pick<PlanState, 'energyLogs' | 'settings'>, now = new Date()): number | undefined {
   const base = state.settings?.maxHighMinPerDay ?? 180;
   if (!base) return undefined;
-  const today = toDateStr(now);
-  const e = energyNow(state.energyLogs, now) ?? state.energyLogs.find(l => l.date === today && l.source === 'morning');
-  if (!e) return undefined;
-  const f = e.score >= ENERGY_HIGH ? 1.2 : e.score >= 5.5 ? 1 : e.score > ENERGY_LOW ? 0.6 : 0.3;
-  return Math.round(base * f);
+  // 不再按精力偷偷打折（精力调整走「方案 → 确认」）；只用设置里的上限
+  void now;
+  return base;
 }
 
 /** 正在计时的任务（排程时把它钉在开始计时的那一刻，不当成「错过了」往后顺延） */
 export type RunningInfo = { taskId: string; startAt: string };
 
 export function replan(state: PlanState, now = new Date(), running?: RunningInfo | null, quantile: 'p50' | 'p80' = 'p50'): ScheduleResult {
-  const deferIds = new Set(lowEnergyDeferrals(state, now).map(t => t.id));
+  // 精力不再偷偷挪任务：说「累 / 有劲」会出一个调整方案，确认才生效
+  const deferIds = new Set<string>();
   const tomorrowStr = addDays(toDateStr(now), 1);
   const spent = spentByTask(state.timeLogs);
   // 时长模型：每个任务按类型、谁估的、单位速度校准成「一般要多久」（P50）；检查截止风险时用「不顺的话」（P80）

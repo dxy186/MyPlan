@@ -116,3 +116,9 @@ export async function needMorning(now = new Date()): Promise<boolean> {
   return !logs.some(l => l.date === today && l.source === 'morning');
 }
 export const skipMorning = () => saveJSON(SKIP_KEY, todayStr());
+
+/** 一键「累 / 还行 / 有劲」记一条 */
+export async function recordQuickEnergy(score: number, note: string) {
+  const log = { ...baseLog(score, new Date()), note, source: 'quick' as const };
+  await push(log as EnergyLog);
+}

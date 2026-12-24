@@ -28,6 +28,8 @@ export type ChatMsg = {
   /** 「帮我拆」时 AI 先问的问题：下一句回答会拿去拆这个任务 */
   /** 「✓ 已应用」：这次方案动到的任务（能在卡片里改哪天做） */
   appliedIds?: string[];
+  /** 「累了」时今天必须做完的费脑子任务：下一句（选项）决定怎么处理 */
+  energyMust?: { id: string; title: string; due?: string; minutes: number }[];
   breakdownFor?: string;
   breakdownQs?: string[];
 };

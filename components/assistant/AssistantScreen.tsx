@@ -57,6 +57,8 @@ import { confirmAsync } from '@/components/ui/confirm';
 import { saveScheduleSettings } from '@/components/data/settings';
 import { HAS_CLOCK, mergeIntoExisting, recordProgressLogs, scheduleSummary, stripUnaskedTimes, todayFreeSlots } from './plan-store';
 import { HISTORY_APPENDED_EVENT } from './briefing';
+import { ENERGY_LEVELS, ENERGY_PLAN_EVENT, EnergyPlanRequest, energyPlan, mustActions, takePendingEnergyPlan } from './energy-plan';
+import { recordQuickEnergy } from './energy-check';
 import { DOC_PROMPT, DocAttach, MAX_DOCS, docBlock, docLabel, isDocFile, pickDocFiles, readDoc } from './doc-attach';
 import { allowedRestDays, dateMeansDoDay, moveOffRestDays, pinToStatedDay, planViolations, stepOrderViolations, stripReplyTimes, unsplitUnlessAsked } from './plan-rules';
 import ProposalEdit from './ProposalEdit';
@@ -754,6 +756,58 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
     }
   };
 
+  // ---------- 精力 → 排程：「累 / 还行 / 有劲」出一个调整子任务的方案 ----------
+  const startEnergyPlan = async (req: EnergyPlanRequest) => {
+    setError('');
+    const info = ENERGY_LEVELS.find(x => x.v === req.level) ?? ENERGY_LEVELS[1];
+    if (req.log) await recordQuickEnergy(info.score, `一键：${info.label}`);
+    const fresh = await loadPlanState();
+    const sch = await commitState(fresh);
+    setState(fresh);
+    setSchedule(sch);
+    const running = await loadJSON<{ taskId?: string } | null>('@myplan__gap_timer', null);
+    const plan = energyPlan(fresh, sch, req.level, new Date(), running?.taskId);
+    const userMsg: Msg = { role: 'user', content: info.say, at: new Date().toISOString() };
+    const h1 = [...markPending(histRef.current, 'dismissed'), userMsg];
+    let reply = plan.lines.join('\n');
+    if (plan.actions.length) {
+      try {
+        const sum = scheduleSummary(fresh, applyActions(fresh, plan.actions).next, plan.actions);
+        if (sum) reply += `\n\n${sum}`;
+      } catch {}
+      reply += '\n👉 每一项都能在下面改，点「确认」才生效。';
+    }
+    const ask = plan.must.length ? { options: ['拆成小段（每段约 30 分钟）', '晚点再做（1 小时后）', '照原样'], energyMust: plan.must } : {};
+    saveHistory([...h1, { role: 'assistant', content: reply, at: new Date().toISOString(), ...(plan.actions.length ? { proposal: 'pending' as const } : {}), ...ask }]);
+    if (plan.actions.length) {
+      const { changes } = applyActions(fresh, plan.actions);
+      setProposal({ reply, actions: plan.actions, changes, enabled: changes.map(c => c.ok) });
+    } else setProposal(null);
+  };
+  /** 回答「今天必须做完的费脑子任务怎么处理」 */
+  const answerEnergyMust = async (q: Msg, text: string) => {
+    setInput('');
+    const choice = /拆/.test(text) ? 'split' : /晚|等|歇/.test(text) ? 'later' : 'keep';
+    const extra = mustActions(q.energyMust ?? [], choice);
+    const fresh = await loadPlanState();
+    const base = proposal?.actions ?? [];
+    const actions = [...base, ...extra];
+    const h1 = [...histRef.current, { role: 'user' as const, content: text, at: new Date().toISOString() }];
+    if (!actions.length) {
+      saveHistory([...h1, { role: 'assistant', content: '好，那几个照原样留在今天。累了记得中间歇一歇。', at: new Date().toISOString() }]);
+      return;
+    }
+    const { next, changes } = applyActions(fresh, actions);
+    let reply = choice === 'split' ? '好，今天必须做完的拆成了小段，每段之间会自然留出休息。' : choice === 'later' ? '好，先歇一会儿，一小时后再开始那几个。' : '好，那几个照原样。';
+    try {
+      const sum = scheduleSummary(fresh, next, actions);
+      if (sum) reply += `\n\n${sum}`;
+    } catch {}
+    reply += '\n👉 点「确认」才生效。';
+    saveHistory([...markPending(h1, 'dismissed'), { role: 'assistant', content: reply, at: new Date().toISOString(), proposal: 'pending' }]);
+    setProposal({ reply, actions, changes, enabled: changes.map(c => c.ok) });
+  };
+
   const send = async (raw?: string) => {
     // 记住 AI 最后一次给的原始 JSON（里面可能有追问的选项 ask.options）
     let lastParsed: unknown = null;
@@ -773,6 +827,10 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
     const lastMsg = histRef.current[histRef.current.length - 1];
     if (lastMsg?.role === 'assistant' && lastMsg.breakdownFor && !pics.length && !ds.length) {
       await answerBreakdown(lastMsg, text);
+      return;
+    }
+    if (lastMsg?.role === 'assistant' && lastMsg.energyMust?.length && /拆|晚|等|歇|照原样|不用|算了/.test(text) && text.length < 30) {
+      await answerEnergyMust(lastMsg, text);
       return;
     }
     setError('');
@@ -1168,6 +1226,8 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
     if (mode === 'ai') {
       const bd = takePendingBreakdown();
       if (bd) startBreakdown(bd);
+      const ep = takePendingEnergyPlan();
+      if (ep) startEnergyPlan(ep);
       const pendingAsk = takePendingAsk();
       if (pendingAsk) send(pendingAsk);
       const pre = takePendingPrefill();
@@ -1199,9 +1259,17 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
         if (id) startBreakdown(id);
       }, 80);
     window.addEventListener(BREAKDOWN_EVENT, onBd);
+    // 已经在 AI 页时说了「累 / 有劲」
+    const onEp = () =>
+      setTimeout(() => {
+        const r = takePendingEnergyPlan();
+        if (r) startEnergyPlan(r);
+      }, 80);
+    window.addEventListener(ENERGY_PLAN_EVENT, onEp);
     return () => {
       window.removeEventListener(ASK_AI_EVENT, on);
       window.removeEventListener(BREAKDOWN_EVENT, onBd);
+      window.removeEventListener(ENERGY_PLAN_EVENT, onEp);
     };
   });
 
