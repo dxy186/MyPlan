@@ -12,6 +12,7 @@ import { KEYS, TimeLog, loadJSON, minutesToHM, saveJSON, todayStr } from '@/app/
 import type { ScheduleResult } from '@/app/utils/scheduler';
 import { BLOCK_ENDED_EVENT, loadGapTimer } from './gap';
 import { FATIGUE, FOCUS, KSS, needMorning, saveBlockCheck, saveMorning, skipMorning } from './energy-check';
+import { EnergyLevel, levelOfScore, openEnergyPlan } from './energy-plan';
 import {
   AssistantAction,
   afterEnergyLogged,
@@ -152,6 +153,13 @@ export default function EnergyCheckHost() {
     toastTimer.current = setTimeout(() => setToast(''), t.length > 40 ? 6000 : 3500);
   };
   const [busy, setBusy] = useState(false);
+  // 打完分后：精力偏低 / 很好时，问要不要按此刻状态调一下接下来的子任务
+  const [nudge, setNudge] = useState<{ level: EnergyLevel; text: string } | null>(null);
+  const nudgeFor = (score: number, low: string, high: string) => {
+    const lv = levelOfScore(score);
+    if (lv === 'low') setNudge({ level: 'low', text: low });
+    else if (lv === 'high') setNudge({ level: 'high', text: high });
+  };
   // 早安卡
   const [hours, setHours] = useState('');
   const [sleepScore, setSleepScore] = useState('');
@@ -215,13 +223,36 @@ export default function EnergyCheckHost() {
     };
   }, []);
 
-  const toastView = toast ? (
-    <View pointerEvents="none" style={styles.toastWrap}>
-      <View style={styles.toast}>
-        <Text style={styles.toastText}>{toast}</Text>
-      </View>
-    </View>
-  ) : null;
+  const toastView = (
+    <>
+      {toast ? (
+        <View pointerEvents="none" style={styles.toastWrap}>
+          <View style={styles.toast}>
+            <Text style={styles.toastText}>{toast}</Text>
+          </View>
+        </View>
+      ) : null}
+      {nudge ? (
+        <View pointerEvents="box-none" style={[styles.toastWrap, { bottom: toast ? 90 : 28 }]}>
+          <View style={[styles.toast, { flexDirection: 'row', alignItems: 'center', gap: 10 }]}>
+            <Text style={styles.toastText}>{nudge.level === 'low' ? '😫' : '⚡'} {nudge.text}</Text>
+            <TouchableOpacity
+              onPress={() => {
+                const lv = nudge.level;
+                setNudge(null);
+                openEnergyPlan(lv, false);
+              }}
+            >
+              <Text style={[styles.toastText, { fontWeight: '800', textDecorationLine: 'underline' }]}>看调整方案</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setNudge(null)}>
+              <Text style={[styles.toastText, { opacity: 0.7 }]}>不用</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : null}
+    </>
+  );
   if (!mode) return toastView;
 
   const close = (delay = 0) => (delay ? setTimeout(() => setMode(null), delay) : setMode(null));
@@ -242,8 +273,9 @@ export default function EnergyCheckHost() {
     setMode(null);
     try {
       const score = await saveMorning(input);
-      const n = await afterEnergyLogged();
-      showToast(`☀️ 已记下，今天起点精力约 ${score} 分。${n}`);
+      await afterEnergyLogged();
+      showToast(`☀️ 已记下，今天起点精力约 ${score} 分。`);
+      nudgeFor(score, '今天起点精力偏低，要不要把今天费脑的子任务挪一挪？', '今天状态不错，要不要把后面几天费脑的提前一些？');
     } catch (e: any) {
       showToast(`出错了：${e?.message || e}`);
     }
@@ -298,8 +330,9 @@ export default function EnergyCheckHost() {
         const st = await loadPlanState();
         const cost = allTasks(st.goals).find(r => r.task.id === f.taskId)?.task.energyCost;
         const score = await saveBlockCheck({ taskId: f.taskId, title: f.title, minutes: f.minutes, fatigue: fa, focus: fo, cost });
-        const n = await afterEnergyLogged();
-        out.push(`此刻精力约 ${score} 分。${n}`);
+        await afterEnergyLogged();
+        out.push(`此刻精力约 ${score} 分。`);
+        nudgeFor(score, '有点累了，要不要调整一下接下来的子任务？', '状态挺好，要不要趁现在把后面费脑的提前？');
       }
       showToast(out.join('\n') || '已记下。');
     } catch (e: any) {

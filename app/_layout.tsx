@@ -17,6 +17,7 @@ import TasksScreen from '../components/screens/TasksScreen';
 import ReminderService from '../components/assistant/ReminderService';
 import { ASK_AI_EVENT } from '../components/assistant/ask-bridge';
 import { BREAKDOWN_EVENT } from '../components/assistant/breakdown';
+import { ENERGY_PLAN_EVENT } from '../components/assistant/energy-plan';
 import CelebrationHost from '../components/assistant/CelebrationHost';
 import { OPEN_TARGET_EVENT, OpenTarget } from '../components/assistant/followup';
 import { requestOpenToday } from '../components/assistant/nav-bridge';
@@ -267,6 +268,7 @@ export default function RootLayout() {
     window.addEventListener(ASK_AI_EVENT, onAsk);
     // 「🧩 帮我拆」也在 AI 对话页里进行
     window.addEventListener(BREAKDOWN_EVENT, onAsk);
+    window.addEventListener(ENERGY_PLAN_EVENT, onAsk);
     // 点开提醒：早上提醒 → 日历里今天的弹窗；复盘 / 周小结 → 今天页
     const onOpen = (e: Event) => {
       const target = (e as CustomEvent<{ target: OpenTarget }>).detail?.target;
@@ -281,6 +283,7 @@ export default function RootLayout() {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener(ASK_AI_EVENT, onAsk);
       window.removeEventListener(BREAKDOWN_EVENT, onAsk);
+      window.removeEventListener(ENERGY_PLAN_EVENT, onAsk);
       window.removeEventListener(OPEN_TARGET_EVENT, onOpen);
     };
   }, []);

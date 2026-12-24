@@ -9,6 +9,7 @@ import type { ScheduleResult } from '@/app/utils/scheduler';
 import { DATA_CHANGED_EVENT } from './breakdown';
 import { EnergyForecast, forecastToday } from './energy-model';
 import { highCapToday, loadPlanState } from './plan-store';
+import { ENERGY_LEVELS, openEnergyPlan } from './energy-plan';
 
 const color = (v: number) => (v >= 7 ? '#2E7D32' : v >= 4.5 ? '#F9A825' : '#E53935');
 
@@ -51,6 +52,22 @@ export default function EnergyBadge() {
           <TouchableOpacity style={styles.mask} activeOpacity={1} onPress={() => setOpen(false)}>
             <View style={styles.card}>
               <Text style={styles.title}>⚡ 今天的精力走势</Text>
+              <View style={styles.nowRow}>
+                <Text style={styles.sub}>你现在：</Text>
+                {ENERGY_LEVELS.map(e => (
+                  <TouchableOpacity
+                    key={e.v}
+                    style={styles.nowChip}
+                    onPress={() => {
+                      setOpen(false);
+                      openEnergyPlan(e.v);
+                    }}
+                  >
+                    <Text style={styles.nowChipText}>{e.label}</Text>
+                  </TouchableOpacity>
+                ))}
+                <Text style={styles.legend}>　点了会出一个调整接下来子任务的方案</Text>
+              </View>
               <Text style={styles.sub}>
                 现在约 {fc.now} 分，按目前的排程到 {minutesToHM(fc.endMin)} 收工时约 {fc.end} 分。{'\n'}起点：{fc.basis}。费脑的任务今天共 {fc.highMin} 分钟
                 {cap ? `（今天上限 ${cap} 分钟）` : ''}。
@@ -71,7 +88,7 @@ export default function EnergyBadge() {
                 ))}
               </View>
               <Text style={styles.legend}>浅色 = 已经过去；绿 ≥7 状态好，黄 4.5–7 一般，红 &lt;4.5 偏低。做费脑的会往下掉，休息和玩的时间会回升。</Text>
-              <Text style={styles.legend}>打早安卡、做完一段后打分，这条线会更准；精力低的日子，费脑的任务会自动少排。</Text>
+              <Text style={styles.legend}>说「累 / 有劲」、打早安卡、做完一段后打分，这条线会更准；累了会出方案把费脑的往后挪，有劲会把难的提前。</Text>
             </View>
           </TouchableOpacity>
         </Modal>
@@ -93,5 +110,8 @@ const styles = StyleSheet.create({
   barBox: { height: 130, width: '100%' as unknown as number, justifyContent: 'flex-end' },
   bar: { width: '100%' as unknown as number, borderTopLeftRadius: 3, borderTopRightRadius: 3 },
   tick: { fontSize: 10, color: '#90A4AE', marginTop: 2 },
+  nowRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 10 },
+  nowChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 14, backgroundColor: '#F1ECFB' },
+  nowChipText: { fontSize: 14, color: '#4A2E7A', fontWeight: '600' },
   legend: { fontSize: 12, color: '#90A4AE', marginTop: 8, lineHeight: 18 },
 });
