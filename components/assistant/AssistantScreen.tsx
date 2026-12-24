@@ -607,12 +607,22 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
     void AsyncStorage.setItem(ASSISTANT_HISTORY_KEY, JSON.stringify(trimmed));
   };
   /** 复盘、空档建议这类卡片往对话里加一句 */
-  const appendNote = (text: string) =>
-    setHistory(prev => {
-      const h = capHistory([...prev, { role: 'assistant' as const, content: text, at: new Date().toISOString() }]);
-      void AsyncStorage.setItem(ASSISTANT_HISTORY_KEY, JSON.stringify(h));
-      return h;
-    });
+  // 从卡片（复盘、记精力、空档…）往对话里加一条：按存着的那份加，并通知 AI 页重新读
+  // （AI 页一直挂着，不通知的话它看不到，下次保存还会把这条盖掉）
+  const appendNote = (text: string) => {
+    const msg = { role: 'assistant' as const, content: text, at: new Date().toISOString() };
+    setHistory(prev => capHistory([...prev, msg]));
+    void (async () => {
+      let stored: Msg[] = [];
+      try {
+        const raw = await AsyncStorage.getItem(ASSISTANT_HISTORY_KEY);
+        if (raw) stored = JSON.parse(raw);
+      } catch {}
+      const h = capHistory([...stored, msg]);
+      await AsyncStorage.setItem(ASSISTANT_HISTORY_KEY, JSON.stringify(h)).catch(() => {});
+      if (typeof window !== 'undefined' && window.dispatchEvent) window.dispatchEvent(new Event(HISTORY_APPENDED_EVENT));
+    })();
+  };
   // 引用之前的一条消息
   const [quote, setQuote] = useState<Msg | null>(null);
 

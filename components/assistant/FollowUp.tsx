@@ -268,6 +268,9 @@ export function EveningCard({
   // 这张卡读的是哪一天（窗口开着过了半夜：换成新的一天，昨晚点开的「强制显示」作废）
   const [day, setDay] = useState(todayStr());
   const cardRef = useRef<View>(null);
+  // 刚交完复盘：卡片留着，等 AI 的点评直接显示在这里
+  const [commenting, setCommenting] = useState(false);
+  const [commentFailed, setCommentFailed] = useState(false);
 
   useEffect(() => {
     const id = setInterval(() => {
@@ -318,9 +321,14 @@ export function EveningCard({
     return (
       <View ref={cardRef} style={[styles.eveningCard, { backgroundColor: `rgba(232,224,248,${cardAlpha})` }]}>
         <Text style={styles.cardTitle}>🌙 今天已经复盘过了</Text>
-        <Text style={styles.muted}>
-          完成 {review.items.filter(x => x.status === 'done').length}/{review.items.length} 项。{review.note ? `\n${review.note}` : ''}
-        </Text>
+        <Text style={styles.muted}>完成 {review.items.filter(x => x.status === 'done').length}/{review.items.length} 项。</Text>
+        {review.note ? (
+          <Text style={styles.reviewNote}>{review.note}</Text>
+        ) : commenting ? (
+          <Text style={styles.muted}>💬 AI 正在写今天的点评…</Text>
+        ) : commentFailed ? (
+          <Text style={styles.muted}>这次 AI 没写出点评（可能是网络或 AI Key 的问题，到「设置 → AI」点「测试连接」看看）。复盘本身已经记下了。</Text>
+        ) : null}
         <TouchableOpacity onPress={() => setForced(false)}>
           <Text style={styles.link}>收起</Text>
         </TouchableOpacity>
@@ -360,6 +368,9 @@ export function EveningCard({
       const r: DailyReview = { date: todayStr(), at: new Date().toISOString(), items: reviewItems };
       await saveReview(r);
       setReview(r);
+      // 卡片别收起：点评写好就显示在这里
+      setForced(true);
+      setCommenting(true);
       onChanged(next, sch);
       const done = reviewItems.filter(x => x.status === 'done').length;
       onNote(`🌙 今日复盘：完成 ${done}/${reviewItems.length} 项。没做完的已经顺延，明天见。`);
@@ -376,6 +387,7 @@ export function EveningCard({
         focusMin,
         streak,
       }).then(async c => {
+        setCommenting(false);
         const notDone = reviewItems.filter(x => x.status !== 'done');
         // 每日总结自动归档进日记（同一天再复盘会覆盖成最新的）
         await setDiarySummary(
@@ -389,9 +401,17 @@ export function EveningCard({
             .filter(Boolean)
             .join('\n')
         );
-        if (!c) return;
-        await saveReview({ ...r, note: c });
-        onNote(`${personaLabel(await loadPersona())}：${c}`);
+        if (!c) {
+          setCommentFailed(true);
+          return;
+        }
+        const label = personaLabel(await loadPersona());
+        await saveReview({ ...r, note: `${label}：${c}` });
+        setReview(prev => (prev && prev.date === r.date ? { ...prev, note: `${label}：${c}` } : prev));
+        onNote(`${label}：${c}`);
+      }).catch(() => {
+        setCommenting(false);
+        setCommentFailed(true);
       });
     } finally {
       setBusy(false);
@@ -450,6 +470,7 @@ export function EveningCard({
 }
 
 const styles = StyleSheet.create({
+  reviewNote: { fontSize: 14, color: '#4a3b6b', lineHeight: 21, marginTop: 6 },
   nowCard: {
     flexDirection: 'row',
     flexWrap: 'wrap',
