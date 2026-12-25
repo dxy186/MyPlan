@@ -6,7 +6,7 @@
  */
 import { EnergyLog, KEYS, loadJSON, randomId, saveJSON, todayStr } from '@/app/utils/planning';
 import { slotOfMinute } from './gap';
-import { Chronotype, chronotypeFromAnswers, usualNight } from '@/app/utils/circadian';
+import { Chronotype, SLEEP_TIMES_KEY, SleepTimes, chronotypeFromAnswers, curveLogs, usualNight } from '@/app/utils/circadian';
 import { loadScheduleSettings, saveScheduleSettings } from '@/components/data/settings';
 
 /** 卡罗林斯卡嗜睡量表，每档的说明 */
@@ -130,10 +130,22 @@ export async function saveMorning(m: { feel: WakeFeel; bedMin?: number; wakeMin?
 
 /** 早安卡默认填的入睡 / 起床时间：最近几次的平均，没有就按设置的一天开始时间 */
 export async function usualSleepTimes(dayStartMin: number): Promise<{ bedMin: number; wakeMin: number }> {
-  const logs = await loadJSON<EnergyLog[]>(KEYS.energyLogs, []);
+  const logs = curveLogs({ energyLogs: await loadJSON<EnergyLog[]>(KEYS.energyLogs, []), sleepTimes: await loadJSON<SleepTimes>(SLEEP_TIMES_KEY, {}) });
   const n = usualNight(logs, dayStartMin);
   const round5 = (x: number) => Math.round(x / 5) * 5;
   return { bedMin: round5(((n.bed * 60) % 1440 + 1440) % 1440), wakeMin: round5(n.wake * 60) };
+}
+
+/** 早安卡跳过时只记一下几点起的：睡了多久按平时的长度估（不打分，不参与校准） */
+export async function saveWakeOnly(wakeMin: number, dayStartMin: number) {
+  const u = await usualSleepTimes(dayStartMin);
+  const usualLen = (u.wakeMin - u.bedMin + 1440) % 1440 || 450;
+  const bedMin = (wakeMin - usualLen + 1440) % 1440;
+  const all = await loadJSON<SleepTimes>(SLEEP_TIMES_KEY, {});
+  // 只留最近 60 天
+  const from = new Date(Date.now() - 60 * 86400000).toISOString().slice(0, 10);
+  const kept = Object.fromEntries(Object.entries(all).filter(([d]) => d >= from));
+  await saveJSON(SLEEP_TIMES_KEY, { ...kept, [todayStr()]: { bedMin, wakeMin } });
 }
 
 /** 作息类型小测做完：存进设置，重新排程 */

@@ -8,7 +8,7 @@ import { learnedPatterns } from './patterns';
 import { allowedByRules } from '@/app/utils/habit-rules';
 import { EstTask, buildModel, guessKindOrNull, normalizeKind, modelForAi, predictTask } from '@/app/utils/estimate-model';
 import { forecastToday } from './energy-model';
-import { calibrate, chronotypeLabel, DayCurve, dayCurve, hm, slotCurve } from '@/app/utils/circadian';
+import { calibrate, chronotypeLabel, curveLogs, DayCurve, dayCurve, halfHourLookup, hm, SLEEP_TIMES_KEY, SleepTimes, slotCurve } from '@/app/utils/circadian';
 import { setMany } from '@/components/storage-batch';
 
 import {
@@ -50,6 +50,8 @@ export type PlanState = {
   goals: Goal[];
   fixed: FixedEvent[];
   energyLogs: EnergyLog[];
+  /** 只记了几点睡 / 几点起的日子（早安卡跳过时填的起床时间） */
+  sleepTimes?: SleepTimes;
   timeLogs: TimeLog[];
   /** 用户亲口说过的长期偏好 */
   memories: Memory[];
@@ -100,7 +102,7 @@ async function unpinSubtasks() {
 export async function loadPlanState(): Promise<PlanState> {
   await ensureMigrated();
   await unpinSubtasks();
-  const [goals, fixed, energyLogs, timeLogs, memories, settings, dayOrder] = await Promise.all([
+  const [goals, fixed, energyLogs, timeLogs, memories, settings, dayOrder, sleepTimes] = await Promise.all([
     loadJSON<Goal[]>(KEYS.goals, []),
     loadJSON<FixedEvent[]>(KEYS.fixedEvents, []),
     loadJSON<EnergyLog[]>(KEYS.energyLogs, []),
@@ -108,8 +110,9 @@ export async function loadPlanState(): Promise<PlanState> {
     loadMemories(),
     loadScheduleSettings(),
     loadJSON<Record<string, string[]>>(DAY_ORDER_KEY, {}),
+    loadJSON<SleepTimes>(SLEEP_TIMES_KEY, {}),
   ]);
-  return { goals, fixed, energyLogs, timeLogs, memories, settings, dayOrder };
+  return { goals, fixed, energyLogs, timeLogs, memories, settings, dayOrder, sleepTimes };
 }
 
 /**
@@ -175,19 +178,38 @@ export const ENERGY_LOW = 4.5;
 export const ENERGY_HIGH = 7.5;
 
 /** 清醒度模型（双过程模型）：某天的清醒曲线；校准只算一次 */
-export function curveOfDay(state: Pick<PlanState, 'energyLogs' | 'settings'>, date: string, now = new Date()): DayCurve {
+type CurveState = Pick<PlanState, 'energyLogs' | 'settings' | 'sleepTimes'>;
+export function curveOfDay(state: CurveState, date: string, now = new Date()): DayCurve {
   const se = state.settings;
-  return dayCurve(state.energyLogs, date, { dayStartMin: se.dayStartMin, shift: se.chronotype?.shift ?? 0, now });
+  return dayCurve(curveLogs(state), date, { dayStartMin: se.dayStartMin, shift: se.chronotype?.shift ?? 0, now });
 }
-export function curveForState(state: Pick<PlanState, 'energyLogs' | 'settings'>, now = new Date()): (date: string) => Record<EnergySlotKey, number> {
+/** 排程用：每天的曲线（各时段平均 + 每半小时的查表），校准只算一次 */
+export function curvesForState(state: CurveState, now = new Date()) {
   const se = state.settings;
   const shift = se.chronotype?.shift ?? 0;
-  const cal = calibrate(state.energyLogs, toDateStr(now), se.dayStartMin, shift);
-  const cache = new Map<string, Record<EnergySlotKey, number>>();
-  return (date: string) => {
-    if (!cache.has(date)) cache.set(date, slotCurve(dayCurve(state.energyLogs, date, { dayStartMin: se.dayStartMin, shift, cal, now })));
-    return cache.get(date) as Record<EnergySlotKey, number>;
+  const logs = curveLogs(state);
+  const cal = calibrate(logs, toDateStr(now), se.dayStartMin, shift);
+  const cache = new Map<string, DayCurve>();
+  const get = (date: string) => {
+    if (!cache.has(date)) cache.set(date, dayCurve(logs, date, { dayStartMin: se.dayStartMin, shift, cal, now }));
+    return cache.get(date) as DayCurve;
   };
+  const slots = new Map<string, Record<EnergySlotKey, number>>();
+  const fine = new Map<string, (min: number) => number>();
+  return {
+    day: get,
+    slots: (date: string) => {
+      if (!slots.has(date)) slots.set(date, slotCurve(get(date)));
+      return slots.get(date) as Record<EnergySlotKey, number>;
+    },
+    at: (date: string) => {
+      if (!fine.has(date)) fine.set(date, halfHourLookup(get(date)));
+      return fine.get(date) as (min: number) => number;
+    },
+  };
+}
+export function curveForState(state: CurveState, now = new Date()): (date: string) => Record<EnergySlotKey, number> {
+  return curvesForState(state, now).slots;
 }
 
 /** 今天最近一次精力打卡（5 小时内的才算「现在的状态」） */
@@ -282,13 +304,22 @@ export function replan(state: PlanState, now = new Date(), running?: RunningInfo
       // 已经做过一部分的任务，只排剩下的（至少留 15 分钟收尾）
       estimateMin: Math.max(15, predictTask(r.task as EstTask, model, override)[quantile] - (spent.get(r.task.id) ?? 0)),
     }));
+  const cv = curvesForState(state, now);
+  let todayStartMin: number | undefined;
+  {
+    const n = cv.day(todayStr()).night;
+    if (n.source === 'log') todayStartMin = Math.max(0, Math.min(state.settings.dayEndMin - 60, Math.round((n.wake * 60 + 30) / 5) * 5));
+  }
   return generateSchedule(pending, state.energyLogs, state.fixed, {
     ...toScheduleOptions(state.settings),
     startDate: todayStr(),
     notBeforeMin: nowMinuteRounded(now),
     // 上面已经按模型校准过了，排程器不再乘
     speedFactor: 1,
-    curveFor: curveForState(state, now),
+    curveFor: cv.slots,
+    curveAtFor: cv.at,
+    // 今天从你说的起床时间（+ 半小时缓冲）开始排；没说就按设置里的一天开始时间
+    ...(todayStartMin !== undefined ? { todayStartMin } : {}),
     highCapToday: highCapToday(state, now),
     dayOrder: state.dayOrder,
     firstIds: pending.filter(t => t.carriedAt).map(t => t.id),

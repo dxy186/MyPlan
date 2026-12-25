@@ -15,7 +15,7 @@
  *   不想动（动力低）：不挪任务，把接下来那个拆出一个 5 分钟就能开始的小头
  */
 import { addDays, minutesToHM, PlanTask, todayStr } from '@/app/utils/planning';
-import { dayCurve, hm } from '@/app/utils/circadian';
+import { curveLogs, dayCurve, hm } from '@/app/utils/circadian';
 import type { ScheduleItem, ScheduleResult } from '@/app/utils/scheduler';
 
 import { AssistantAction, PlanState, allTasks } from './plan-store';
@@ -152,7 +152,7 @@ export function energyPlan(
     if (kind === 'sleepy' && later.length) {
       try {
         const se = state.settings;
-        const dc = dayCurve(state.energyLogs, today, { dayStartMin: se.dayStartMin, shift: se.chronotype?.shift ?? 0, now });
+        const dc = dayCurve(curveLogs(state), today, { dayStartMin: se.dayStartMin, shift: se.chronotype?.shift ?? 0, now });
         const dayEnd = se.dayEndMin - (se.playMinPerDay || 0);
         // 「够清醒」：6.5 分，或者（你的曲线整体偏低时）今天的平均水平再高一点
         let sum = 0;

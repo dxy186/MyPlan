@@ -25,6 +25,7 @@ import {
   saveBlockCheck,
   saveChronotype,
   saveMorning,
+  saveWakeOnly,
   skipMorning,
   usualSleepTimes,
 } from './energy-check';
@@ -183,6 +184,7 @@ export default function EnergyCheckHost() {
   const [bedT, setBedT] = useState('');
   const [wakeT, setWakeT] = useState('');
   const [showBand, setShowBand] = useState(false);
+  const [skipAsk, setSkipAsk] = useState(false);
   const [sleepScore, setSleepScore] = useState('');
   const [hr, setHr] = useState('');
   const [feel, setFeel] = useState<WakeFeel | undefined>();
@@ -198,6 +200,7 @@ export default function EnergyCheckHost() {
     } catch {}
     setFeel(undefined);
     setShowBand(false);
+    setSkipAsk(false);
     setSleepScore('');
     setHr('');
     if (await needChronoQuiz()) {
@@ -502,16 +505,45 @@ export default function EnergyCheckHost() {
                   <TouchableOpacity style={[styles.primary, (!feel || !sleepOk || busy) && styles.disabled]} disabled={!feel || !sleepOk || busy} onPress={saveMorningCard}>
                     <Text style={styles.primaryText}>记下，开始今天</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.skip}
-                    onPress={async () => {
-                      await skipMorning();
-                      setMode(null);
-                    }}
-                  >
+                  <TouchableOpacity style={styles.skip} onPress={() => setSkipAsk(true)}>
                     <Text style={styles.skipText}>今天跳过</Text>
                   </TouchableOpacity>
                 </View>
+                {skipAsk ? (
+                  <View style={styles.skipBox}>
+                    <Text style={styles.label}>那只记一下：今天几点起的？（今天从这个时间往后排，清醒曲线也按它算）</Text>
+                    <View style={styles.inRow}>
+                      <TextInput style={styles.input} value={wakeT} onChangeText={setWakeT} placeholder="7:30" placeholderTextColor="#B0BEC5" />
+                      <TouchableOpacity
+                        style={[styles.primary, { paddingVertical: 6 }, wakeMin === undefined && styles.disabled]}
+                        disabled={wakeMin === undefined}
+                        onPress={async () => {
+                          setMode(null);
+                          try {
+                            const se = await loadScheduleSettings();
+                            await saveWakeOnly(wakeMin as number, se.dayStartMin);
+                            await skipMorning();
+                            await commitState(await loadPlanState());
+                            showToast(`☀️ 记下了，${clockText(wakeMin as number)} 起床，今天从 ${clockText((wakeMin as number) + 30)} 往后排。`);
+                          } catch (e: any) {
+                            showToast(`出错了：${e?.message || e}`);
+                          }
+                        }}
+                      >
+                        <Text style={styles.primaryText}>记下</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.skip}
+                        onPress={async () => {
+                          await skipMorning();
+                          setMode(null);
+                        }}
+                      >
+                        <Text style={styles.skipText}>不填，按平时算</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ) : null}
               </>
             ) : (
               <>
@@ -610,6 +642,7 @@ const styles = StyleSheet.create({
   disabled: { opacity: 0.4 },
   skip: { padding: 6 },
   skipText: { color: '#90A4AE', fontSize: 13 },
+  skipBox: { marginTop: 12, padding: 10, borderRadius: 10, backgroundColor: '#F6F3FC', gap: 6 },
   toastWrap: { position: 'absolute', left: 0, right: 0, bottom: 28, alignItems: 'center', zIndex: 9999 },
   toast: { maxWidth: 520, backgroundColor: 'rgba(55, 40, 90, 0.92)', borderRadius: 12, paddingVertical: 10, paddingHorizontal: 16 },
   toastText: { color: '#fff', fontSize: 13, lineHeight: 19 },
