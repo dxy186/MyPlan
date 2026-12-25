@@ -192,7 +192,7 @@ export type EnergyLog = {
   fatigue?: number;
   focus?: number;
   /** 这条记录从哪来：morning 早安卡 / block 做完一段后 / quick 今天页一键 */
-  source?: 'morning' | 'block' | 'quick' | 'full';
+  source?: 'morning' | 'block' | 'quick' | 'full' | 'sleep';
   /** 做完一段后打分时：是哪个任务、做了多久、耗能等级 */
   taskId?: string;
   blockMin?: number;

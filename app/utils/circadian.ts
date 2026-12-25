@@ -96,6 +96,21 @@ export type Night = { bed: number; wake: number; source: 'log' | 'avg' | 'defaul
 /** 早安卡里的入睡分钟（0–1439）→ 相对起床那天 0 点的小时：中午以后的算前一天晚上 */
 export const bedHour = (bedMin: number) => (bedMin >= 12 * 60 ? bedMin / 60 - 24 : bedMin / 60);
 
+/** 只记了几点睡 / 几点起、没打分的日子（早安卡点了跳过、只填了起床时间）：存在另一张表里，算曲线时并进来 */
+export type SleepTimes = Record<string, { bedMin: number; wakeMin: number }>;
+export const SLEEP_TIMES_KEY = '@myplan_sleep_times';
+const isSleepLog = (l: EnergyLog) => l.source === 'morning' || l.source === 'sleep';
+/** 算曲线用的记录：精力记录 + 只记了睡眠时间的日子（source 'sleep'，不参与校准） */
+export function curveLogs(s: { energyLogs: EnergyLog[]; sleepTimes?: SleepTimes }): EnergyLog[] {
+  const extra = Object.entries(s.sleepTimes ?? {})
+    .filter(([d]) => !s.energyLogs.some(l => l.date === d && l.source === 'morning' && l.wakeMin !== undefined))
+    .map(
+      ([date, t]) =>
+        ({ id: `sleep-${date}`, date, slot: 'dawn', sleepQuality: 0, physical: 0, emotional: 0, cognitive: 0, meaning: 0, score: NaN, source: 'sleep', bedMin: t.bedMin, wakeMin: t.wakeMin, createdAt: `${date}T00:00:00` }) as EnergyLog
+    );
+  return extra.length ? [...s.energyLogs, ...extra] : s.energyLogs;
+}
+
 function nightOfLog(l: EnergyLog): Night | null {
   if (l.bedMin === undefined || l.wakeMin === undefined) return null;
   const bed = bedHour(l.bedMin);
@@ -107,7 +122,7 @@ function nightOfLog(l: EnergyLog): Night | null {
 /** 平时几点睡、几点起：最近 14 次早安卡的平均；一次都没填过就按设置的一天开始时间、睡 7.5 小时 */
 export function usualNight(logs: EnergyLog[], dayStartMin: number, before?: string): Night {
   const ns = logs
-    .filter(l => l.source === 'morning' && (!before || l.date < before))
+    .filter(l => isSleepLog(l) && (!before || l.date < before))
     .sort((a, b) => b.date.localeCompare(a.date))
     .map(nightOfLog)
     .filter((n): n is Night => !!n)
@@ -121,7 +136,7 @@ export function usualNight(logs: EnergyLog[], dayStartMin: number, before?: stri
 }
 
 export function nightOf(logs: EnergyLog[], date: string, dayStartMin: number): Night {
-  const own = logs.find(l => l.date === date && l.source === 'morning');
+  const own = logs.find(l => l.date === date && isSleepLog(l) && l.wakeMin !== undefined) ?? logs.find(l => l.date === date && l.source === 'morning');
   const n = own && nightOfLog(own);
   return n ?? usualNight(logs, dayStartMin, date);
 }
@@ -195,7 +210,7 @@ export function calibrate(logs: EnergyLog[], today: string, dayStartMin: number,
   const res: { r: number; w: number; slot: EnergySlotKey }[] = [];
   const s0Cache = new Map<string, number>();
   for (const l of logs) {
-    if (l.date < from || l.date > today || typeof l.score !== 'number') continue;
+    if (l.date < from || l.date > today || l.source === 'sleep' || typeof l.score !== 'number' || !isFinite(l.score)) continue;
     const n = nightOf(logs, l.date, dayStartMin);
     const h = hourOfIso(l.createdAt);
     if (h < n.wake) continue;
@@ -254,7 +269,7 @@ export function dayCurve(logs: EnergyLog[], date: string, opts: { dayStartMin: n
   const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   if (date === todayLocal) {
     const last = logs
-      .filter(l => l.date === date && Date.parse(l.createdAt) <= now.getTime() && now.getTime() - Date.parse(l.createdAt) < 5 * 3600000)
+      .filter(l => l.date === date && l.source !== 'sleep' && Date.parse(l.createdAt) <= now.getTime() && now.getTime() - Date.parse(l.createdAt) < 5 * 3600000)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
     if (last) {
       const m = Math.round(hourOfIso(last.createdAt) * 60);
@@ -303,6 +318,17 @@ export function slotCurve(c: DayCurve): Record<EnergySlotKey, number> {
     out[k] = Math.round((s / n) * 10) / 10;
   }
   return out;
+}
+
+/** 给排程用：每半小时一个值（0, 30, … 1440 分钟），中间线性插值；查一次是常数时间 */
+export function halfHourLookup(c: DayCurve): (min: number) => number {
+  const v: number[] = [];
+  for (let m = 0; m <= 1440; m += 30) v.push(c.at(m));
+  return (min: number) => {
+    const x = Math.max(0, Math.min(1440, min)) / 30;
+    const i = Math.min(47, Math.floor(x));
+    return v[i] + (v[i + 1] - v[i]) * (x - i);
+  };
 }
 
 export const hm = (min: number) => `${Math.floor(min / 60) % 24}:${String(Math.round(min % 60)).padStart(2, '0')}`;

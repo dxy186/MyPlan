@@ -63,6 +63,10 @@ export type ScheduleResult = {
 export type ScheduleOptions = {
   /** 每天各时段的清醒度（双过程模型算的，见 circadian.ts）；不填就用历史打卡的平均 */
   curveFor?: (date: string) => Record<EnergySlotKey, number>;
+  /** 每个时刻的清醒度（每半小时一个点）：有它时按任务实际占的那段时间打分，而不是只看开始时刻属于哪个大时段 */
+  curveAtFor?: (date: string) => (min: number) => number;
+  /** 今天从几点开始排（早安卡上的起床时间 + 半小时）；不填用 dayStartMin */
+  todayStartMin?: number;
   /** 今天刚打的精力分（几小时内）：今天剩下的时段按它来，不按历史平均 */
   todayEnergy?: number;
   /** 每天费脑（高耗能）任务最多排多少分钟；0 / 不填 = 不限 */
@@ -306,7 +310,7 @@ export function generateSchedule(
     if (!dayGaps.has(d)) {
       const isRest = isRestDay(d) && !openRest.has(d);
       const extra = restBusy.get(d) ?? [];
-      let gaps = findGaps(d, opts, fixed, extra, isRest);
+      let gaps = findGaps(d, d === start && opts.todayStartMin !== undefined ? { ...opts, dayStartMin: opts.todayStartMin } : opts, fixed, extra, isRest);
       if (d === start && opts.notBeforeMin !== undefined) {
         gaps = subtract(gaps, [{ start: 0, end: opts.notBeforeMin }]);
       }
@@ -522,7 +526,19 @@ export function generateSchedule(
             const length = until - from;
             if (length < Math.min(box, opts.minFocusMin)) continue;
             const slot = slotKeyOfMinute(from);
-            let score = matchScore(task.energyCost, curve[slot]);
+            let score: number;
+            const fine = opts.curveAtFor?.(d);
+            if (fine) {
+              // 看任务实际会占的这段时间（每半小时一个点）的平均清醒度；同样合适时，早一点的稍微优先
+              const span = Math.min(box, length);
+              let sum = 0;
+              let n = 0;
+              for (let m = from; m < from + span; m += 30) {
+                sum += fine(Math.min(m + 15, from + span));
+                n++;
+              }
+              score = matchScore(task.energyCost, n ? sum / n : fine(from)) - from / 1200;
+            } else score = matchScore(task.energyCost, curve[slot]);
             if (task.energyCost !== 'low' && opts.maxHighMinPerDay) {
               const justHigh = items.some(
                 i => i.date === d && i.type === 'task' && i.energyCost === 'high' && i.endMin <= from && from - i.endMin <= opts.breakMin + 20

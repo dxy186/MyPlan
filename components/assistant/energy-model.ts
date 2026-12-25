@@ -4,7 +4,7 @@
  * + 生物钟（早上型 / 夜猫子型），再用你自己的打分校准；今天最近一次打分会把「此刻」拉到你说的状态，之后慢慢回到模型。
  */
 import { EnergyCost, TimeLog, todayStr } from '@/app/utils/planning';
-import { chronotypeLabel, dayCurve, hm } from '@/app/utils/circadian';
+import { chronotypeLabel, curveLogs, dayCurve, hm } from '@/app/utils/circadian';
 import type { ScheduleResult } from '@/app/utils/scheduler';
 import type { PlanState } from './plan-store';
 
@@ -39,7 +39,7 @@ export function forecastToday(state: PlanState, schedule: ScheduleResult | null,
   const nowMin = now.getHours() * 60 + now.getMinutes();
   const startMin = se.dayStartMin;
   const endMin = Math.max(startMin + 60, se.dayEndMin - Math.max(0, se.playMinPerDay || 0));
-  const dc = dayCurve(state.energyLogs, today, { dayStartMin: se.dayStartMin, shift: se.chronotype?.shift ?? 0, now });
+  const dc = dayCurve(curveLogs(state), today, { dayStartMin: se.dayStartMin, shift: se.chronotype?.shift ?? 0, now });
   const basis = dc.anchor
     ? `你 ${hm(dc.anchor.min)} 说的状态（${dc.anchor.score} 分），之后慢慢回到模型`
     : `睡眠 + 生物钟模型（今天还没打分）`;
