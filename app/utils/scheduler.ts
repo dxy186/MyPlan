@@ -67,6 +67,11 @@ export type ScheduleOptions = {
   curveAtFor?: (date: string) => (min: number) => number;
   /** 今天从几点开始排（早安卡上的起床时间 + 半小时）；不填用 dayStartMin */
   todayStartMin?: number;
+  /**
+   * 今天已经定下来的任务段（「今天锁定」）：原样放回时间表，不挪、不重排（哪怕时间已经过去、还没做）；
+   * 这些任务只再排剩下的部分。没做完的过了今晚 12 点才顺延。
+   */
+  preplaced?: ScheduleItem[];
   /** 今天刚打的精力分（几小时内）：今天剩下的时段按它来，不按历史平均 */
   todayEnergy?: number;
   /** 每天费脑（高耗能）任务最多排多少分钟；0 / 不填 = 不限 */
@@ -379,6 +384,18 @@ export function generateSchedule(
   // 每个任务排到的最后一段：有依赖的任务必须排在依赖做完之后
   const lastEnd = new Map<string, { date: string; end: number }>();
 
+  // 今天已经定下来的段：原样放回去，占住那段时间
+  const lockedMin = new Map<string, number>();
+  for (const it of opts.preplaced ?? []) {
+    if (!it.taskId || !days.includes(it.date)) continue;
+    items.push({ ...it });
+    gapsFor(it.date);
+    dayGaps.set(it.date, subtract(gapsFor(it.date), [{ start: it.startMin, end: Math.min(24 * 60, it.endMin + opts.breakMin) }]));
+    lockedMin.set(it.taskId, (lockedMin.get(it.taskId) ?? 0) + it.endMin - it.startMin);
+    const prev = lastEnd.get(it.taskId);
+    if (!prev || diffDays(prev.date, it.date) > 0 || (prev.date === it.date && it.endMin > prev.end)) lastEnd.set(it.taskId, { date: it.date, end: it.endMin });
+  }
+
   // 用户亲手定了「那天几点」的任务：以任务为主，就排在那个时间，哪怕和固定日程冲突（会标出冲突）；
   // 其他自动排的任务会避开它。时间已经过去的，退回自动排。
   const pinnedIds = new Set<string>();
@@ -388,6 +405,7 @@ export function generateSchedule(
   for (const task of byCreated) {
     const d = task.notBefore;
     if (task.startMin === undefined || !d || !days.includes(d)) continue;
+    if (lockedMin.has(task.id)) continue; // 今天已经定下来了
     if (d === start && opts.notBeforeMin !== undefined && task.startMin < opts.notBeforeMin && !task.running) continue;
     const dur = Math.max(5, task.exact ? task.estimateMin : calibrateEstimate(task.estimateMin, opts.speedFactor));
     // 定了几点的任务也遵守「一次最多专注」：超过就从那个时间起切成几块，中间按「块之间休息」隔开
@@ -447,12 +465,14 @@ export function generateSchedule(
     pinnedIds.add(task.id);
   }
   if (pinnedIds.size) ordered.splice(0, ordered.length, ...ordered.filter(t => !pinnedIds.has(t.id)));
+  for (const id of lockedMin.keys()) pinnedIds.add(id);
   // 每天已经排了多少分钟费脑的（定了时间的先算进去）
   const highUsed = new Map<string, number>();
   for (const i of items) if (i.type === 'task' && i.energyCost === 'high') highUsed.set(i.date, (highUsed.get(i.date) ?? 0) + i.endMin - i.startMin);
 
   for (const task of ordered) {
-    let remaining = task.exact ? task.estimateMin : calibrateEstimate(task.estimateMin, opts.speedFactor);
+    let remaining = (task.exact ? task.estimateMin : calibrateEstimate(task.estimateMin, opts.speedFactor)) - (lockedMin.get(task.id) ?? 0);
+    if (lockedMin.has(task.id) && remaining < 10) continue; // 今天定下来的段已经够了
     let depAfter: { date: string; end: number } | null = null;
     for (const d of task.deps) {
       const e = lastEnd.get(d);
@@ -478,12 +498,8 @@ export function generateSchedule(
       ? days.filter(d => diffDays(task.due as string, d) > 0 && (!task.notBefore || diffDays(task.notBefore, d) >= 0))
       : [];
     const passes: { list: string[]; late: boolean; spill?: boolean }[] = [{ list: searchDays, late: false }];
-    if (dayPin) {
-      // 那天放不下：先在截止前的后面几天补，再不行才算超过截止
-      const after = days.filter(d => diffDays(dayPin, d) > 0 && (!task.due || diffDays(d, task.due) >= 0));
-      if (after.length) passes.push({ list: after, late: false, spill: true });
-    }
-    if (overflowDays.length > 0) passes.push({ list: overflowDays, late: true });
+    // 「就放在这天做」那天放不下：不自己挪到别的日子（你说了哪天就是哪天），排在那天最后面并标出来，要调整你自己改或者问 AI
+    if (overflowDays.length > 0 && !dayPin) passes.push({ list: overflowDays, late: true });
 
     let missedDeadline = false;
     for (const pass of passes) {
@@ -591,6 +607,33 @@ export function generateSchedule(
         lastEnd.set(task.id, { date: best.day, end: used.end });
       }
     }
+    }
+    if (remaining > 0 && dayPin) {
+      // 接在那天最后一个安排后面（可能占到玩的时间、甚至超过「一天到」），一直到半夜为止
+      const lastOnDay = items
+        .filter(i => i.date === dayPin && (i.type === 'task' || i.type === 'fixed'))
+        .reduce((m, i) => Math.max(m, i.endMin + opts.breakMin), dayPin === start && opts.notBeforeMin !== undefined ? opts.notBeforeMin : opts.dayStartMin);
+      let at = Math.max(lastOnDay, dayPin === start && opts.todayStartMin !== undefined ? opts.todayStartMin : opts.dayStartMin);
+      while (remaining > 0 && at < 24 * 60 - 5) {
+        const len = Math.min(remaining, opts.maxFocusMin || remaining, 24 * 60 - at);
+        items.push({
+          id: `task-${task.id}-${at}-${at + len}-${dayPin}`,
+          date: dayPin,
+          startMin: at,
+          endMin: at + len,
+          title: task.title,
+          type: 'task',
+          taskId: task.id,
+          energyCost: task.energyCost,
+          slotKey: slotKeyOfMinute(at),
+          quadrant: task.quadrant,
+          note: `⚠️ ${dayPin.slice(5)} 原本的时间排不下，先接在最后面${at + len > opts.dayEndMin - (opts.playMinPerDay || 0) ? '（占了玩的时间）' : ''}；不会自动挪走，要调整可以自己改日期或者问 AI`,
+        });
+        remaining -= len;
+        at += len + opts.breakMin;
+      }
+      unscheduled.push(task);
+      continue;
     }
     if (remaining > 0 || missedDeadline) unscheduled.push(task);
   }

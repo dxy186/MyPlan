@@ -40,6 +40,7 @@ import {
   celebrate,
   commitState,
   curveOfDay,
+  releaseToday,
   loadPlanState,
   recordProgressLogs,
   spentByTask,
@@ -399,6 +400,7 @@ export default function EnergyCheckHost() {
         if (completed) celebrate(f.title);
       } else if (pg === 'none') {
         out.push('好，这段没做，已经往后排了。');
+        await releaseToday([f.taskId]);
         await commitState(await loadPlanState());
       }
       // 2) 精力

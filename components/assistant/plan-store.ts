@@ -37,7 +37,7 @@ import {
   todayStr,
   weekdayOf,
 } from '@/app/utils/planning';
-import { ScheduleResult, generateSchedule } from '@/app/utils/scheduler';
+import { ScheduleItem, ScheduleResult, generateSchedule } from '@/app/utils/scheduler';
 
 import { MEMORIES_KEY, Memory, loadMemories } from './habits';
 
@@ -52,6 +52,8 @@ export type PlanState = {
   energyLogs: EnergyLog[];
   /** 只记了几点睡 / 几点起的日子（早安卡跳过时填的起床时间） */
   sleepTimes?: SleepTimes;
+  /** 今天已经定下来的任务段（见 TodayLock） */
+  todayLock?: TodayLock | null;
   timeLogs: TimeLog[];
   /** 用户亲口说过的长期偏好 */
   memories: Memory[];
@@ -102,7 +104,7 @@ async function unpinSubtasks() {
 export async function loadPlanState(): Promise<PlanState> {
   await ensureMigrated();
   await unpinSubtasks();
-  const [goals, fixed, energyLogs, timeLogs, memories, settings, dayOrder, sleepTimes] = await Promise.all([
+  const [goals, fixed, energyLogs, timeLogs, memories, settings, dayOrder, sleepTimes, todayLock] = await Promise.all([
     loadJSON<Goal[]>(KEYS.goals, []),
     loadJSON<FixedEvent[]>(KEYS.fixedEvents, []),
     loadJSON<EnergyLog[]>(KEYS.energyLogs, []),
@@ -111,8 +113,9 @@ export async function loadPlanState(): Promise<PlanState> {
     loadScheduleSettings(),
     loadJSON<Record<string, string[]>>(DAY_ORDER_KEY, {}),
     loadJSON<SleepTimes>(SLEEP_TIMES_KEY, {}),
+    loadJSON<TodayLock | null>(TODAY_LOCK_KEY, null),
   ]);
-  return { goals, fixed, energyLogs, timeLogs, memories, settings, dayOrder, sleepTimes };
+  return { goals, fixed, energyLogs, timeLogs, memories, settings, dayOrder, sleepTimes, todayLock };
 }
 
 /**
@@ -262,6 +265,68 @@ export function highCapToday(state: Pick<PlanState, 'energyLogs' | 'settings'>, 
 /** 正在计时的任务（排程时把它钉在开始计时的那一刻，不当成「错过了」往后顺延） */
 export type RunningInfo = { taskId: string; startAt: string };
 
+/** 今天从几点开始排：说了几点起（早安卡 / 跳过时填的）就是起床 + 半小时，没说就按设置 */
+function todayStartOf(n: { wake: number; source: string }, se: { dayEndMin: number }): number | undefined {
+  return n.source === 'log' ? Math.max(0, Math.min(se.dayEndMin - 60, Math.round((n.wake * 60 + 30) / 5) * 5)) : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// 今天锁定：今天的安排一旦排好就不自己动（到点没开始、时间过了也不挪），
+// 没做完的过了今晚 12 点才顺延。只有你改了这个任务（日期 / 几点 / 时长 / 截止 / 顺序…）、
+// 改了作息、或者在跟进里点了「没做，往后排」，它才会重新排。
+// ---------------------------------------------------------------------------
+export const TODAY_LOCK_KEY = '@myplan__today_lock';
+export type TodayLock = {
+  date: string;
+  items: ScheduleItem[];
+  /** 锁定时每个任务的样子：之后这些字段变了（你改过它）就放开重排 */
+  sig: Record<string, string>;
+  /** 锁定时今天的手动顺序、作息设置：变了就整天重排 */
+  ord: string;
+  set: string;
+};
+const taskSig = (t: PlanTask) =>
+  JSON.stringify([t.title, t.notBefore ?? null, t.startMin ?? null, !!t.onDay, t.estimateMin, t.due ?? null, t.deps ?? [], t.window ?? null, t.energyCost, t.parentId ?? null]);
+const setSig = (state: PlanState, todayStart?: number) => {
+  const se = state.settings;
+  return JSON.stringify([se.dayStartMin, se.dayEndMin, se.playMinPerDay, se.restDayWeekday, se.maxFocusMin, se.minFocusMin, se.breakMin, se.workDates ?? [], todayStart ?? null]);
+};
+/** 今天还锁着的段（任务被你改过 / 做完了 / 删了 / 正在计时的，放开） */
+export function lockedToday(state: PlanState, today: string, running?: RunningInfo | null, todayStart?: number): ScheduleItem[] {
+  const lk = state.todayLock;
+  if (!lk || lk.date !== today) return [];
+  if (lk.set !== setSig(state, todayStart) || lk.ord !== JSON.stringify(state.dayOrder?.[today] ?? [])) return [];
+  const byId = new Map(allTasks(state.goals).map(r => [r.task.id, r.task]));
+  const wd = weekdayOf(today);
+  const fixedToday = state.fixed.filter(e => (e.date ? e.date === today : e.weekday === wd));
+  return lk.items.filter(i => {
+    const t = i.taskId ? byId.get(i.taskId) : undefined;
+    if (!t || t.done || t.split || t.id === running?.taskId) return false;
+    if (lk.sig[t.id] !== taskSig(t)) return false;
+    // 今天记过进度 / 计过时：剩下的按实际重新排
+    if (state.timeLogs.some(l => l.taskId === t.id && toDateStr(new Date(l.startAt)) === today)) return false;
+    // 后来加了固定日程压在上面：放开
+    return !fixedToday.some(e => e.startMin < i.endMin && e.endMin > i.startMin);
+  });
+}
+/** 排完以后：把今天的任务段记成新的锁 */
+export function buildTodayLock(state: PlanState, schedule: ScheduleResult, today: string, todayStart?: number): TodayLock {
+  const items = schedule.items.filter(i => i.date === today && i.type === 'task' && i.taskId);
+  const byId = new Map(allTasks(state.goals).map(r => [r.task.id, r.task]));
+  const sig: Record<string, string> = {};
+  for (const i of items) {
+    const t = byId.get(i.taskId as string);
+    if (t) sig[t.id] = taskSig(t);
+  }
+  return { date: today, items, sig, ord: JSON.stringify(state.dayOrder?.[today] ?? []), set: setSig(state, todayStart) };
+}
+/** 你亲口说「这个今天往后排」（跟进里点「没做，往后排」等）：放开这几个任务 */
+export async function releaseToday(ids: string[]) {
+  const lk = await loadJSON<TodayLock | null>(TODAY_LOCK_KEY, null);
+  if (!lk) return;
+  await saveJSON(TODAY_LOCK_KEY, { ...lk, items: lk.items.filter(i => !ids.includes(i.taskId as string)) });
+}
+
 export function replan(state: PlanState, now = new Date(), running?: RunningInfo | null, quantile: 'p50' | 'p80' = 'p50'): ScheduleResult {
   // 精力不再偷偷挪任务：说「累 / 有劲」会出一个调整方案，确认才生效
   const deferIds = new Set<string>();
@@ -305,11 +370,7 @@ export function replan(state: PlanState, now = new Date(), running?: RunningInfo
       estimateMin: Math.max(15, predictTask(r.task as EstTask, model, override)[quantile] - (spent.get(r.task.id) ?? 0)),
     }));
   const cv = curvesForState(state, now);
-  let todayStartMin: number | undefined;
-  {
-    const n = cv.day(todayStr()).night;
-    if (n.source === 'log') todayStartMin = Math.max(0, Math.min(state.settings.dayEndMin - 60, Math.round((n.wake * 60 + 30) / 5) * 5));
-  }
+  const todayStartMin = todayStartOf(cv.day(toDateStr(now)).night, state.settings);
   return generateSchedule(pending, state.energyLogs, state.fixed, {
     ...toScheduleOptions(state.settings),
     startDate: todayStr(),
@@ -320,6 +381,8 @@ export function replan(state: PlanState, now = new Date(), running?: RunningInfo
     curveAtFor: cv.at,
     // 今天从你说的起床时间（+ 半小时缓冲）开始排；没说就按设置里的一天开始时间
     ...(todayStartMin !== undefined ? { todayStartMin } : {}),
+    // 今天已经定下来的段原样保留（不自己挪；没做完的过了 12 点才顺延）
+    preplaced: lockedToday(state, toDateStr(now), running, todayStartMin),
     highCapToday: highCapToday(state, now),
     dayOrder: state.dayOrder,
     firstIds: pending.filter(t => t.carriedAt).map(t => t.id),
@@ -1162,7 +1225,8 @@ export function shiftMissedChains(state: PlanState, now = new Date(), runningTas
     state.timeLogs.some(l => l.taskId === t.id && new Date(l.startAt).getTime() >= since - 60 * 60000);
   const missed = (t: PlanTask) => {
     const p = pinMs(t);
-    return p !== null && nowMs >= p + 15 * 60000 && t.id !== runningTaskId && !worked(t, p);
+    // 只看今天以前的：今天的安排到点没做也先留着（今天锁定），过了 12 点才顺延
+    return p !== null && (t.notBefore as string) < toDateStr(now) && t.id !== runningTaskId && !worked(t, p);
   };
   const byParent = new Map<string, PlanTask[]>();
   for (const r of allTasks(state.goals)) {
@@ -1206,8 +1270,16 @@ export async function commitState(state: PlanState): Promise<ScheduleResult> {
   const running = await loadJSON<RunningInfo | null>('@myplan__gap_timer', null);
   shiftMissedChains(state, new Date(), running?.taskId);
   const schedule = replan(state, new Date(), running);
+  // 新的锁：今天排好的段
+  const today = todayStr();
+  const todayStart = todayStartOf(curveOfDay(state, today).night, state.settings);
+  state.todayLock = buildTodayLock(state, schedule, today, todayStart);
+  // 先存排程再存任务：存任务会通知各页面刷新，那时读到的得是新排程（以前顺序反了，日历偶尔还显示旧的）
+  await setMany([
+    [KEYS.schedule, JSON.stringify(schedule)],
+    [TODAY_LOCK_KEY, JSON.stringify(state.todayLock)],
+  ]);
   await saveState(state);
-  await setMany([[KEYS.schedule, JSON.stringify(schedule)]]);
   return schedule;
 }
 

@@ -332,7 +332,7 @@ export function dueReminders(
           key,
           taskId: i.taskId,
           title: `⏰ ${minutesToHM(i.startMin)} 该开始了`,
-          body: `${i.title}（到 ${minutesToHM(i.endMin)}）。没空的话打开 MyPlan，它会自动顺延。`,
+          body: `${i.title}（到 ${minutesToHM(i.endMin)}）。今天没做完的，过了今晚 12 点会自动顺延。`,
         });
       }
     } else if (i.type === 'fixed') {
