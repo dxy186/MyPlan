@@ -12,8 +12,8 @@ import { KEYS, TimeLog, loadJSON, minutesToHM, saveJSON, todayStr } from '@/app/
 import type { ScheduleResult } from '@/app/utils/scheduler';
 import { BLOCK_ENDED_EVENT, loadGapTimer } from './gap';
 import {
-  FATIGUE,
-  FOCUS,
+  BLOCK_FEELS,
+  BlockFeel,
   CHRONO_QUIZ_EVENT,
   WAKE_FEELS,
   WakeFeel,
@@ -31,7 +31,8 @@ import {
 } from './energy-check';
 import { CHRONO_QUIZ, chronotypeLabel, hm } from '@/app/utils/circadian';
 import { loadScheduleSettings } from '@/components/data/settings';
-import { EnergyLevel, levelOfScore, openEnergyPlan } from './energy-plan';
+import { EnergyLevel, TIRED_KINDS, TiredKind, levelOfScore, openEnergyPlan } from './energy-plan';
+import { parseProgressRatio } from './progress-parse';
 import {
   AssistantAction,
   afterEnergyLogged,
@@ -175,10 +176,10 @@ export default function EnergyCheckHost() {
   };
   const [busy, setBusy] = useState(false);
   // 打完分后：精力偏低 / 很好时，问要不要按此刻状态调一下接下来的子任务
-  const [nudge, setNudge] = useState<{ level: EnergyLevel; text: string } | null>(null);
-  const nudgeFor = (score: number, low: string, high: string) => {
+  const [nudge, setNudge] = useState<{ level: EnergyLevel; text: string; kind?: TiredKind } | null>(null);
+  const nudgeFor = (score: number, low: string, high: string, kind?: TiredKind) => {
     const lv = levelOfScore(score);
-    if (lv === 'low') setNudge({ level: 'low', text: low });
+    if (lv === 'low') setNudge({ level: 'low', text: low, kind });
     else if (lv === 'high') setNudge({ level: 'high', text: high });
   };
   // 早安卡
@@ -215,8 +216,8 @@ export default function EnergyCheckHost() {
   const [ratio, setRatio] = useState<number | undefined>();
   const [note, setNote] = useState('');
   const [spent, setSpent] = useState<number | undefined>();
-  const [fatigue, setFatigue] = useState<number | undefined>();
-  const [focus, setFocus] = useState<number | undefined>();
+  const [feel2, setFeel2] = useState<BlockFeel | undefined>();
+  const [tired, setTired] = useState<TiredKind | undefined>();
 
   // 正在问的任务被删掉了：弹窗直接关掉
   useEffect(() => {
@@ -238,8 +239,8 @@ export default function EnergyCheckHost() {
     setRatio(undefined);
     setNote('');
     setSpent(undefined);
-    setFatigue(undefined);
-    setFocus(undefined);
+    setFeel2(undefined);
+    setTired(undefined);
     setMsg('');
     setMode('follow');
   };
@@ -290,9 +291,9 @@ export default function EnergyCheckHost() {
             <Text style={styles.toastText}>{nudge.level === 'low' ? '😫' : '⚡'} {nudge.text}</Text>
             <TouchableOpacity
               onPress={() => {
-                const lv = nudge.level;
+                const { level: lv, kind } = nudge;
                 setNudge(null);
-                openEnergyPlan(lv, false);
+                openEnergyPlan(lv, false, kind);
               }}
             >
               <Text style={[styles.toastText, { fontWeight: '800', textDecorationLine: 'underline' }]}>看调整方案</Text>
@@ -361,9 +362,9 @@ export default function EnergyCheckHost() {
   const saveFollow = async () => {
     if (!f) return;
     // 点了马上关；下面用的都是这一刻的选择
-    const sel = { progress, ratio, note, spent, fatigue, focus };
+    const sel = { progress, ratio: ratio ?? (progress === 'part' ? parseProgressRatio(note) : undefined), note, spent, feel: feel2, tired };
     setMode(null);
-    const { progress: pg, ratio: rt, note: nt, spent: sp, fatigue: fa, focus: fo } = sel;
+    const { progress: pg, ratio: rt, note: nt, spent: sp, feel: fe, tired: tk } = sel;
     try {
       const out: string[] = [];
       // 1) 进展
@@ -404,13 +405,18 @@ export default function EnergyCheckHost() {
         await commitState(await loadPlanState());
       }
       // 2) 精力
-      if (fa) {
+      if (fe) {
         const st = await loadPlanState();
         const cost = allTasks(st.goals).find(r => r.task.id === f.taskId)?.task.energyCost;
-        const score = await saveBlockCheck({ taskId: f.taskId, title: f.title, minutes: f.minutes, fatigue: fa, focus: fo, cost });
+        await saveBlockCheck({ taskId: f.taskId, title: f.title, minutes: f.minutes, feel: fe, tiredKind: fe === 'low' ? tk : undefined, cost });
         await afterEnergyLogged();
-        out.push(`此刻精力约 ${score} 分。`);
-        nudgeFor(score, '有点累了，要不要调整一下接下来的子任务？', '状态挺好，要不要趁现在把后面费脑的提前？');
+        const kindText = tk && fe === 'low' ? { sleepy: '困', mental: '脑子累', unmotivated: '不想动' }[tk] : '';
+        nudgeFor(
+          BLOCK_FEELS.find(x => x.v === fe)?.score ?? 6,
+          kindText ? `${kindText}了，要不要按这个调整一下接下来的子任务？` : '有点累了，要不要调整一下接下来的子任务？',
+          '状态挺好，要不要趁现在把后面费脑的提前？',
+          fe === 'low' ? tk : undefined
+        );
       }
       showToast(out.join('\n') || '已记下。');
     } catch (e: any) {
@@ -420,7 +426,7 @@ export default function EnergyCheckHost() {
 
   const canSave =
     mode === 'follow' &&
-    (progress !== undefined || fatigue !== undefined) &&
+    (progress !== undefined || feel2 !== undefined) &&
     !(progress === 'part' && !ratio && !note.trim());
 
   const progressItems: { v: Progress; label: string }[] = [
@@ -560,15 +566,23 @@ export default function EnergyCheckHost() {
                     <Chips items={progressItems} value={progress} onPick={setProgress} />
                     {progress === 'part' && (
                       <>
-                        <Text style={styles.q}>这个任务大概完成了多少？</Text>
-                        <Chips items={RATIOS} value={ratio} onPick={setRatio} />
+                        <Text style={styles.q}>做了什么 / 完成了多少？</Text>
                         <TextInput
                           style={[styles.input, styles.noteInput]}
                           value={note}
                           onChangeText={setNote}
-                          placeholder="具体做了什么（可不填），比如：7 页学了 2 页"
+                          placeholder="比如：7 页学了 2 页 / 做了 3/10 题 / 30% / 一半"
                           placeholderTextColor="#B0BEC5"
                         />
+                        {(() => {
+                          const pr = parseProgressRatio(note);
+                          return pr !== undefined && ratio === undefined ? (
+                            <Text style={styles.hint}>看出来了：大约完成 {Math.round(pr * 100)}%（不对的话点下面的选一个）</Text>
+                          ) : note.trim() && ratio === undefined ? (
+                            <Text style={styles.hint}>没看出完成了多少，点一个下面的比例（不点也能记下，只是不会按你的速度重新算）</Text>
+                          ) : null;
+                        })()}
+                        <Chips items={RATIOS} value={ratio} onPick={v => setRatio(ratio === v ? undefined : v)} />
                         {f?.source === 'schedule' && (
                           <>
                             <Text style={styles.q}>大概做了多久？</Text>
@@ -591,12 +605,16 @@ export default function EnergyCheckHost() {
                 )}
                 {progress !== 'none' && (
                   <>
-                    <Text style={styles.q}>现在累不累（可不选）</Text>
-                    <Chips items={FATIGUE.map(x => ({ v: x.v, label: `${x.v} ${x.label}` }))} value={fatigue} onPick={setFatigue} />
-                    {fatigue ? (
+                    <Text style={styles.q}>现在感觉（可不选）</Text>
+                    <Chips items={BLOCK_FEELS.map(x => ({ v: x.v, label: x.label }))} value={feel2} onPick={v => setFeel2(feel2 === v ? undefined : v)} />
+                    {feel2 === 'low' ? (
                       <>
-                        <Text style={styles.q}>刚才专注吗（可不选）</Text>
-                        <Chips items={FOCUS.map(x => ({ v: x.v, label: `${x.v} ${x.label}` }))} value={focus} onPick={setFocus} />
+                        <Text style={styles.hint}>是哪种累？（可不选，选了调整方案会不一样）</Text>
+                        <Chips
+                          items={TIRED_KINDS.map(k => ({ v: k.v, label: k.label.replace('其实是', '') }))}
+                          value={tired}
+                          onPick={v => setTired(tired === v ? undefined : v)}
+                        />
                       </>
                     ) : null}
                   </>

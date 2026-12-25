@@ -434,6 +434,8 @@ export default function TaskList() {
   const estModel = useMemo(() => (state ? estimateModelOf(state) : null), [state]);
   const [view, setView] = useState<View_>('all');
   const [editing, setEditing] = useState<string | null>(null);
+  // 展开看全部进展记录的任务
+  const [progOpen, setProgOpen] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   // 拆开的父任务默认展开，点 ▾ 收起
   const [foldedParents, setFoldedParents] = useState<Record<string, boolean>>({});
@@ -965,6 +967,25 @@ export default function TaskList() {
                               </>
                             )}
                           </Text>
+                          {(() => {
+                            // 进展记录：「只做了一部分」时写的话，最新一条显示出来，点开看全部
+                            const log = t.progressLog?.length ? t.progressLog : t.progressNote ? [{ at: '', note: t.progressNote.replace(/^\d\d-\d\d /, ''), d: t.progressNote.slice(0, 5) }] : [];
+                            if (!log.length || t.split) return null;
+                            const line = (x: { at: string; note: string; ratio?: number; minutes?: number; d?: string }) =>
+                              `📝 ${x.at ? `${Number(x.at.slice(5, 7))}/${Number(x.at.slice(8, 10))}` : (x.d ?? '').replace('-', '/')} ${x.note}${x.ratio ? `（约 ${Math.round(x.ratio * 100)}%）` : ''}${x.minutes ? ` · ${x.minutes} 分钟` : ''}`;
+                            const open = progOpen === t.id;
+                            const shown = open ? [...log].reverse() : [log[log.length - 1]];
+                            return (
+                              <TouchableOpacity onPress={() => log.length > 1 && setProgOpen(open ? null : t.id)}>
+                                {shown.map((x, k) => (
+                                  <Text key={k} style={styles.progLine}>
+                                    {line(x)}
+                                  </Text>
+                                ))}
+                                {log.length > 1 && <Text style={styles.progMore}>{open ? '▴ 收起' : `▸ 之前还有 ${log.length - 1} 条`}</Text>}
+                              </TouchableOpacity>
+                            );
+                          })()}
                           {!t.split && !t.done && depth === 0 && t.title.startsWith('迈出第一步') && (
                             <TouchableOpacity onPress={() => openBreakdown(t.id)}>
                               <Text style={{ fontSize: 12, color: '#1976D2', marginTop: 3 }}>👉 还没拆成具体步骤，点这里让 AI 拆成子任务</Text>
@@ -1130,6 +1151,8 @@ export default function TaskList() {
 }
 
 const styles = StyleSheet.create({
+  progLine: { fontSize: 12, color: '#6D5A92', marginTop: 3 },
+  progMore: { fontSize: 11, color: '#9E9E9E', marginTop: 2 },
   runningPill: { backgroundColor: '#7E57C2', borderRadius: 14, paddingVertical: 5, paddingHorizontal: 10, marginLeft: 4 },
   runningPillText: { color: '#fff', fontSize: 12, fontWeight: '700' },
   container: { flex: 1 },

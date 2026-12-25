@@ -374,6 +374,8 @@ export type PlanTask = {
   carriedAt?: string;
   /** 最近一次的进展说明（「只学了 2 页」），AI 和复盘都能看到 */
   progressNote?: string;
+  /** 每次记的进展（新的在后面，最多留 20 条） */
+  progressLog?: { at: string; note: string; ratio?: number; minutes?: number }[];
   /** 只在排程时用：这个任务正在计时 */
   running?: boolean;
   /** notBefore 是「就放在这天做」（你在「哪天做」里选的、说了「放到某天」的），不是「最早哪天开始」：排在那天的日历格子里；那天实在放不下才往后挪 */
