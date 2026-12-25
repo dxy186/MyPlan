@@ -11,7 +11,25 @@ import { Modal, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View 
 import { KEYS, TimeLog, loadJSON, minutesToHM, saveJSON, todayStr } from '@/app/utils/planning';
 import type { ScheduleResult } from '@/app/utils/scheduler';
 import { BLOCK_ENDED_EVENT, loadGapTimer } from './gap';
-import { FATIGUE, FOCUS, KSS, needMorning, saveBlockCheck, saveMorning, skipMorning } from './energy-check';
+import {
+  FATIGUE,
+  FOCUS,
+  CHRONO_QUIZ_EVENT,
+  WAKE_FEELS,
+  WakeFeel,
+  chronoQuizLater,
+  clockText,
+  needChronoQuiz,
+  needMorning,
+  parseClock,
+  saveBlockCheck,
+  saveChronotype,
+  saveMorning,
+  skipMorning,
+  usualSleepTimes,
+} from './energy-check';
+import { CHRONO_QUIZ, chronotypeLabel, hm } from '@/app/utils/circadian';
+import { loadScheduleSettings } from '@/components/data/settings';
 import { EnergyLevel, levelOfScore, openEnergyPlan } from './energy-plan';
 import {
   AssistantAction,
@@ -20,6 +38,7 @@ import {
   applyActions,
   celebrate,
   commitState,
+  curveOfDay,
   loadPlanState,
   recordProgressLogs,
   spentByTask,
@@ -139,7 +158,7 @@ async function nextScheduleFollow(): Promise<Follow | null> {
 }
 
 export default function EnergyCheckHost() {
-  const [mode, setMode] = useState<'morning' | 'follow' | null>(null);
+  const [mode, setMode] = useState<'morning' | 'follow' | 'quiz' | null>(null);
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const [f, setF] = useState<Follow | null>(null);
@@ -161,10 +180,32 @@ export default function EnergyCheckHost() {
     else if (lv === 'high') setNudge({ level: 'high', text: high });
   };
   // 早安卡
-  const [hours, setHours] = useState('');
+  const [bedT, setBedT] = useState('');
+  const [wakeT, setWakeT] = useState('');
+  const [showBand, setShowBand] = useState(false);
   const [sleepScore, setSleepScore] = useState('');
   const [hr, setHr] = useState('');
-  const [kss, setKss] = useState<number | undefined>();
+  const [feel, setFeel] = useState<WakeFeel | undefined>();
+  // 作息类型小测
+  const [quizAns, setQuizAns] = useState<(number | undefined)[]>([]);
+  const [quizThen, setQuizThen] = useState<'morning' | null>(null);
+  const openMorning = async () => {
+    try {
+      const se = await loadScheduleSettings();
+      const u = await usualSleepTimes(se.dayStartMin);
+      setBedT(clockText(u.bedMin));
+      setWakeT(clockText(u.wakeMin));
+    } catch {}
+    setFeel(undefined);
+    setShowBand(false);
+    setSleepScore('');
+    setHr('');
+    if (await needChronoQuiz()) {
+      setQuizAns([]);
+      setQuizThen('morning');
+      setMode(m => m ?? 'quiz');
+    } else setMode(m => m ?? 'morning');
+  };
   // 跟进
   const [progress, setProgress] = useState<Progress | undefined>();
   const [ratio, setRatio] = useState<number | undefined>();
@@ -203,7 +244,7 @@ export default function EnergyCheckHost() {
     const tick = async () => {
       if (modeRef.current) return;
       if (await needMorning()) {
-        setMode(m => m ?? 'morning');
+        await openMorning();
         return;
       }
       const x = await nextScheduleFollow();
@@ -217,9 +258,16 @@ export default function EnergyCheckHost() {
       openFollow({ ...d, source: 'timer' });
     };
     window.addEventListener(BLOCK_ENDED_EVENT, onBlock);
+    const onQuiz = () => {
+      setQuizAns([]);
+      setQuizThen(null);
+      setMode('quiz');
+    };
+    window.addEventListener(CHRONO_QUIZ_EVENT, onQuiz);
     return () => {
       clearInterval(id);
       window.removeEventListener(BLOCK_ENDED_EVENT, onBlock);
+      window.removeEventListener(CHRONO_QUIZ_EVENT, onQuiz);
     };
   }, []);
 
@@ -262,10 +310,29 @@ export default function EnergyCheckHost() {
     return s.trim() && isFinite(n) ? n : undefined;
   };
 
+  const bedMin = parseClock(bedT);
+  const wakeMin = parseClock(wakeT);
+  const sleepH = bedMin !== undefined && wakeMin !== undefined ? (((wakeMin - bedMin + 1440) % 1440) / 60) : undefined;
+  const sleepOk = sleepH === undefined || (sleepH >= 1 && sleepH <= 16);
+
+  const finishQuiz = async () => {
+    const pts = quizAns as number[];
+    const then = quizThen;
+    try {
+      const c = await saveChronotype(pts);
+      await commitState(await loadPlanState());
+      showToast(`🧭 你是${chronotypeLabel(c)}（${c.score} 分）。清醒曲线已经按这个调好了，以后可以在 ⚡ 精力走势里重做。`);
+    } catch (e: any) {
+      showToast(`出错了：${e?.message || e}`);
+    }
+    setMode(then === 'morning' ? 'morning' : null);
+  };
+
   const saveMorningCard = async () => {
     const input = {
-      kss: kss as number,
-      sleepHours: num(hours),
+      feel: feel as WakeFeel,
+      bedMin,
+      wakeMin,
       sleepScore: num(sleepScore) !== undefined ? Math.min(100, num(sleepScore) as number) : undefined,
       restingHr: num(hr),
     };
@@ -274,7 +341,13 @@ export default function EnergyCheckHost() {
     try {
       const score = await saveMorning(input);
       await afterEnergyLogged();
-      showToast(`☀️ 已记下，今天起点精力约 ${score} 分。`);
+      let curveTip = '';
+      try {
+        const st = await loadPlanState();
+        const dc = curveOfDay(st, todayStr());
+        curveTip = `按昨晚睡了 ${dc.sleepH} 小时算，今天最清醒约 ${hm(dc.peakMin)}，午后低谷约 ${hm(dc.dipMin)}，费脑的会优先排在清醒的时段。`;
+      } catch {}
+      showToast(`☀️ 已记下。${curveTip}`);
       nudgeFor(score, '今天起点精力偏低，要不要把今天费脑的子任务挪一挪？', '今天状态不错，要不要把后面几天费脑的提前一些？');
     } catch (e: any) {
       showToast(`出错了：${e?.message || e}`);
@@ -359,24 +432,74 @@ export default function EnergyCheckHost() {
       <View style={styles.mask}>
         <View style={styles.card}>
           <ScrollView>
-            {mode === 'morning' ? (
+            {mode === 'quiz' ? (
+              <>
+                <Text style={styles.title}>🧭 先花 30 秒测一下作息类型</Text>
+                <Text style={styles.sub}>只做一次。用来知道你是早上型还是夜猫子型，清醒曲线会按这个前后挪（简化版晨型-夜型问卷 rMEQ，5 道题）。</Text>
+                {CHRONO_QUIZ.map((qq, qi) => (
+                  <View key={qi}>
+                    <Text style={styles.q}>
+                      {qi + 1}. {qq.q}
+                    </Text>
+                    <Chips
+                      items={qq.options.map((o, oi) => ({ v: oi, label: o.label }))}
+                      value={quizAns[qi] === undefined ? undefined : qq.options.findIndex(o => o.pts === quizAns[qi])}
+                      onPick={oi => setQuizAns(a => {
+                        const n = [...a];
+                        n[qi] = qq.options[oi].pts;
+                        return n;
+                      })}
+                    />
+                  </View>
+                ))}
+                <View style={styles.btnRow}>
+                  <TouchableOpacity
+                    style={[styles.primary, CHRONO_QUIZ.some((_, i) => quizAns[i] === undefined) && styles.disabled]}
+                    disabled={CHRONO_QUIZ.some((_, i) => quizAns[i] === undefined)}
+                    onPress={finishQuiz}
+                  >
+                    <Text style={styles.primaryText}>好了</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.skip}
+                    onPress={async () => {
+                      await chronoQuizLater();
+                      setMode(quizThen === 'morning' ? 'morning' : null);
+                    }}
+                  >
+                    <Text style={styles.skipText}>以后再说（先按中间型算）</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            ) : mode === 'morning' ? (
               <>
                 <Text style={styles.title}>☀️ 早安，先看看今天的状态</Text>
-                <Text style={styles.sub}>今天排多少、什么时候做难的，会按这个来。手环上的数可以照抄，不知道的空着。</Text>
+                <Text style={styles.sub}>几点睡、几点起决定今天的清醒曲线（什么时候适合做难的）。默认填的是你平时的时间，没变就不用改。</Text>
                 <View style={styles.inRow}>
-                  <Text style={styles.label}>昨晚睡了</Text>
-                  <TextInput style={styles.input} value={hours} onChangeText={setHours} placeholder="7.5" placeholderTextColor="#B0BEC5" keyboardType="decimal-pad" />
-                  <Text style={styles.label}>小时</Text>
-                  <Text style={[styles.label, { marginLeft: 12 }]}>睡眠得分</Text>
-                  <TextInput style={styles.input} value={sleepScore} onChangeText={setSleepScore} placeholder="0–100" placeholderTextColor="#B0BEC5" keyboardType="number-pad" />
-                  <Text style={[styles.label, { marginLeft: 12 }]}>静息心率</Text>
-                  <TextInput style={styles.input} value={hr} onChangeText={setHr} placeholder="次/分" placeholderTextColor="#B0BEC5" keyboardType="number-pad" />
+                  <Text style={styles.label}>昨晚</Text>
+                  <TextInput style={styles.input} value={bedT} onChangeText={setBedT} placeholder="23:30" placeholderTextColor="#B0BEC5" />
+                  <Text style={styles.label}>睡，今天</Text>
+                  <TextInput style={styles.input} value={wakeT} onChangeText={setWakeT} placeholder="7:30" placeholderTextColor="#B0BEC5" />
+                  <Text style={styles.label}>起</Text>
+                  {sleepH !== undefined && sleepOk ? <Text style={styles.hint}>　共 {Math.round(sleepH * 10) / 10} 小时</Text> : null}
                 </View>
-                <Text style={styles.q}>起床后现在有多清醒？</Text>
-                <Chips items={KSS.map(k => ({ v: k.v, label: `${k.v} ${k.label}` }))} value={kss} onPick={setKss} wide />
+                {!sleepOk ? <Text style={[styles.hint, { color: '#E53935' }]}>时间好像不对，写成 23:30、7:15 这样</Text> : null}
+                <Text style={styles.q}>起床后现在：</Text>
+                <Chips items={WAKE_FEELS.map(k => ({ v: k.v, label: k.label }))} value={feel} onPick={setFeel} wide />
+                <TouchableOpacity onPress={() => setShowBand(x => !x)}>
+                  <Text style={[styles.hint, { marginTop: 10 }]}>{showBand ? '▾' : '▸'} 手环数据（可选）</Text>
+                </TouchableOpacity>
+                {showBand ? (
+                  <View style={styles.inRow}>
+                    <Text style={styles.label}>睡眠得分</Text>
+                    <TextInput style={styles.input} value={sleepScore} onChangeText={setSleepScore} placeholder="0–100" placeholderTextColor="#B0BEC5" keyboardType="number-pad" />
+                    <Text style={[styles.label, { marginLeft: 12 }]}>静息心率</Text>
+                    <TextInput style={styles.input} value={hr} onChangeText={setHr} placeholder="次/分" placeholderTextColor="#B0BEC5" keyboardType="number-pad" />
+                  </View>
+                ) : null}
                 {msg ? <Text style={styles.msg}>{msg}</Text> : null}
                 <View style={styles.btnRow}>
-                  <TouchableOpacity style={[styles.primary, (!kss || busy) && styles.disabled]} disabled={!kss || busy} onPress={saveMorningCard}>
+                  <TouchableOpacity style={[styles.primary, (!feel || !sleepOk || busy) && styles.disabled]} disabled={!feel || !sleepOk || busy} onPress={saveMorningCard}>
                     <Text style={styles.primaryText}>记下，开始今天</Text>
                   </TouchableOpacity>
                   <TouchableOpacity

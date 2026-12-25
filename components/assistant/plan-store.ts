@@ -8,6 +8,7 @@ import { learnedPatterns } from './patterns';
 import { allowedByRules } from '@/app/utils/habit-rules';
 import { EstTask, buildModel, guessKindOrNull, normalizeKind, modelForAi, predictTask } from '@/app/utils/estimate-model';
 import { forecastToday } from './energy-model';
+import { calibrate, chronotypeLabel, DayCurve, dayCurve, hm, slotCurve } from '@/app/utils/circadian';
 import { setMany } from '@/components/storage-batch';
 
 import {
@@ -32,6 +33,7 @@ import {
   slotLabel,
   speedFactor,
   toDateStr,
+  EnergySlotKey,
   todayStr,
   weekdayOf,
 } from '@/app/utils/planning';
@@ -172,6 +174,22 @@ export function estimateModelOf(state: Pick<PlanState, 'timeLogs' | 'goals'>, no
 export const ENERGY_LOW = 4.5;
 export const ENERGY_HIGH = 7.5;
 
+/** 清醒度模型（双过程模型）：某天的清醒曲线；校准只算一次 */
+export function curveOfDay(state: Pick<PlanState, 'energyLogs' | 'settings'>, date: string, now = new Date()): DayCurve {
+  const se = state.settings;
+  return dayCurve(state.energyLogs, date, { dayStartMin: se.dayStartMin, shift: se.chronotype?.shift ?? 0, now });
+}
+export function curveForState(state: Pick<PlanState, 'energyLogs' | 'settings'>, now = new Date()): (date: string) => Record<EnergySlotKey, number> {
+  const se = state.settings;
+  const shift = se.chronotype?.shift ?? 0;
+  const cal = calibrate(state.energyLogs, toDateStr(now), se.dayStartMin, shift);
+  const cache = new Map<string, Record<EnergySlotKey, number>>();
+  return (date: string) => {
+    if (!cache.has(date)) cache.set(date, slotCurve(dayCurve(state.energyLogs, date, { dayStartMin: se.dayStartMin, shift, cal, now })));
+    return cache.get(date) as Record<EnergySlotKey, number>;
+  };
+}
+
 /** 今天最近一次精力打卡（5 小时内的才算「现在的状态」） */
 export function energyNow(logs: EnergyLog[], now = new Date()): EnergyLog | undefined {
   const today = toDateStr(now);
@@ -270,7 +288,7 @@ export function replan(state: PlanState, now = new Date(), running?: RunningInfo
     notBeforeMin: nowMinuteRounded(now),
     // 上面已经按模型校准过了，排程器不再乘
     speedFactor: 1,
-    todayEnergy: energyNow(state.energyLogs, now)?.score,
+    curveFor: curveForState(state, now),
     highCapToday: highCapToday(state, now),
     dayOrder: state.dayOrder,
     firstIds: pending.filter(t => t.carriedAt).map(t => t.id),
@@ -1279,7 +1297,13 @@ export function buildContext(
     if (wds.length) lines.push(`临时不休息（照常排任务）：${wds.join('、')}`);
   }
   if (habits) lines.push(habits);
-  const gold = goldenSlots(predictCurve(state.energyLogs, today)).map(slotLabel);
+  try {
+    const dc = curveOfDay(state, today, now);
+    lines.push(
+      `清醒曲线（双过程模型：睡眠压力 + 生物钟，按用户的打分校准过）：昨晚睡 ${dc.sleepH} 小时${dc.night.source === 'log' ? '' : '（没填，按平时作息估）'}，作息类型 ${chronotypeLabel(state.settings.chronotype)}；今天最清醒约 ${hm(dc.peakMin)}，午后低谷约 ${hm(dc.dipMin)}；现在约 ${dc.at(now.getHours() * 60 + now.getMinutes())} 分`
+    );
+  } catch {}
+  const gold = goldenSlots(curveForState(state, now)(today)).map(slotLabel);
   if (gold.length) lines.push(`精力最好的时段：${gold.join('、')}`);
   {
     const en = energyNow(state.energyLogs, now);
@@ -1300,7 +1324,7 @@ export function buildContext(
     const mo = todayLogs.find(l => l.source === 'morning');
     if (mo)
       lines.push(
-        `今天早安卡：${mo.sleepHours !== undefined ? `昨晚睡 ${mo.sleepHours} 小时，` : ''}${mo.sleepScore !== undefined ? `手环睡眠得分 ${mo.sleepScore}，` : ''}${mo.restingHr !== undefined ? `静息心率 ${mo.restingHr}，` : ''}起床后清醒程度 ${mo.kss}/9（1 最清醒、9 最困），折合精力 ${mo.score} 分`
+        `今天早安卡：${mo.sleepHours !== undefined ? `昨晚睡 ${mo.sleepHours} 小时，` : ''}${mo.sleepScore !== undefined ? `手环睡眠得分 ${mo.sleepScore}，` : ''}${mo.restingHr !== undefined ? `静息心率 ${mo.restingHr}，` : ''}${mo.bedMin !== undefined && mo.wakeMin !== undefined ? `${hm(mo.bedMin)} 睡、${hm(mo.wakeMin)} 起，` : ''}起床后${mo.kss !== undefined ? (mo.kss >= 7 ? '很困' : mo.kss <= 3 ? '很清醒' : '还行') : ''}，折合精力 ${mo.score} 分`
       );
     const bl = todayLogs.filter(l => l.source === 'block').slice(0, 4);
     if (bl.length)

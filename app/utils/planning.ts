@@ -179,6 +179,11 @@ export type EnergyLog = {
   note?: string;
   /** 早安卡：起床后清醒程度（卡罗林斯卡嗜睡量表 1 非常清醒 … 9 非常困） */
   kss?: number;
+  /** 早安卡：昨晚几点睡、今天几点起（一天里的分钟数 0–1439；中午以后的入睡时间算前一天晚上） */
+  bedMin?: number;
+  wakeMin?: number;
+  /** 说累的时候是哪种累：困 / 脑子累 / 不想动 */
+  tiredKind?: 'sleepy' | 'mental' | 'unmotivated';
   /** 早安卡：手环给的睡眠得分（0-100） */
   sleepScore?: number;
   /** 早安卡：静息心率 */

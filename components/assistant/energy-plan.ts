@@ -8,8 +8,14 @@
  * 有劲：
  *   - 把接下来几天费脑的子任务提前到今天（今天剩下的空能装多少装多少，最多 3 个）
  * 还行：不动。
+ *
+ * 累还可以细分（研究里这三种不是一回事，调法也不一样）：
+ *   困（嗜睡）：建议小睡 15–20 分钟；费脑的挪到清醒曲线回升的时段（今天傍晚够清醒就今天，不够就明天）
+ *   脑子累（认知疲劳）：先歇 15 分钟、做轻松的换换脑子，费脑的往后推但还在今天
+ *   不想动（动力低）：不挪任务，把接下来那个拆出一个 5 分钟就能开始的小头
  */
 import { addDays, minutesToHM, PlanTask, todayStr } from '@/app/utils/planning';
+import { dayCurve, hm } from '@/app/utils/circadian';
 import type { ScheduleItem, ScheduleResult } from '@/app/utils/scheduler';
 
 import { AssistantAction, PlanState, allTasks } from './plan-store';
@@ -21,6 +27,14 @@ export const ENERGY_LEVELS: { v: EnergyLevel; label: string; score: number; say:
   { v: 'high', label: '⚡ 有劲', score: 9, say: '⚡ 我现在挺有劲的' },
 ];
 export const levelOfScore = (s: number): EnergyLevel => (s <= 4.5 ? 'low' : s >= 7.5 ? 'high' : 'ok');
+
+export type TiredKind = 'sleepy' | 'mental' | 'unmotivated';
+export const TIRED_KINDS: { v: TiredKind; label: string; say: string; re: RegExp }[] = [
+  { v: 'sleepy', label: '😪 其实是困', say: '😪 其实是困', re: /困|想睡/ },
+  { v: 'mental', label: '🧠 其实是脑子累', say: '🧠 其实是脑子累', re: /脑子|脑袋|用脑/ },
+  { v: 'unmotivated', label: '😶 其实是不想动', say: '😶 其实是不想动', re: /不想动|不想做|没动力|懒/ },
+];
+export const tiredKindOf = (text: string): TiredKind | undefined => TIRED_KINDS.find(k => k.re.test(text))?.v;
 
 export type MustToday = { id: string; title: string; due?: string; minutes: number };
 export type EnergyPlan = { level: EnergyLevel; actions: AssistantAction[]; lines: string[]; must: MustToday[] };
@@ -38,7 +52,14 @@ function firstItems(schedule: ScheduleResult | null) {
   return m;
 }
 
-export function energyPlan(state: PlanState, schedule: ScheduleResult | null, level: EnergyLevel, now = new Date(), runningTaskId?: string): EnergyPlan {
+export function energyPlan(
+  state: PlanState,
+  schedule: ScheduleResult | null,
+  level: EnergyLevel,
+  now = new Date(),
+  runningTaskId?: string,
+  kind?: TiredKind
+): EnergyPlan {
   const today = todayStr();
   const tomorrow = addDays(today, 1);
   const cur = nowMin(now);
@@ -57,9 +78,66 @@ export function energyPlan(state: PlanState, schedule: ScheduleResult | null, le
   const lines: string[] = [];
   const must: MustToday[] = [];
 
-  if (level === 'low') {
+  // 轻松 / 中等、今天没排上、前置都做完了的子任务（累的时候先做这些）
+  const lightPool = refs
+    .map(r => r.task)
+    .filter(
+      t =>
+      leaf(t) &&
+      t.energyCost !== 'high' &&
+      !upcomingIds.includes(t.id) &&
+      depsDone(t) &&
+      t.startMin === undefined &&
+      !(t.onDay && t.notBefore && t.notBefore > today) &&
+      (!t.notBefore || t.notBefore <= addDays(today, 7))
+    )
+    .sort((a, b) => (a.energyCost === 'low' ? 0 : 1) - (b.energyCost === 'low' ? 0 : 1) || (first.get(a.id)?.date ?? '9').localeCompare(first.get(b.id)?.date ?? '9'));
+
+  if (level === 'low' && kind === 'unmotivated') {
+    // 不想动：不挪，把接下来那个拆出一个 5 分钟的小头，现在就开始
+    const nextId = upcoming.sort((a, b) => a.startMin - b.startMin).map(i => i.taskId as string).find(id => {
+      const t = byId.get(id);
+      return !!t && leaf(t);
+    });
+    const t = nextId ? byId.get(nextId) : undefined;
+    const at = minutesToHM(Math.ceil((cur + 2) / 5) * 5);
+    if (!t) lines.push('今天接下来没有排着的子任务。不想动的时候，挑一件最小的事做 5 分钟就好。');
+    else if (t.estimateMin <= 15) {
+      actions.push({ type: 'update_task', taskId: t.id, notBefore: today, onDay: true, startTime: at } as AssistantAction);
+      lines.push(`😶 不挪任务，只把开头变小：「${t.title}」本来就只要约 ${t.estimateMin} 分钟，${at} 先开始，做完就算赢。`);
+    } else {
+      actions.push({
+        type: 'split_task',
+        taskId: t.id,
+        by: 'ai',
+        steps: [
+          { title: `先开个头：${t.title}（只做 5 分钟，打开材料、做第一小步）`, estimateMin: 5, energyCost: 'low', date: today, onDay: true, startTime: at },
+          { title: `接着做：${t.title}`, estimateMin: Math.max(10, t.estimateMin - 5), energyCost: t.energyCost },
+        ],
+      } as unknown as AssistantAction);
+      lines.push(`😶 不挪任务，只把开头变小：「${t.title}」拆出一个 5 分钟的小头，${at} 就开始。开了头通常就能接着做下去；做完 5 分钟真不想做了，也可以停。`);
+    }
+  } else if (level === 'low' && kind === 'mental') {
+    // 脑子累：先歇一会儿、做轻松的换换脑子，费脑的往后推，但还在今天
+    let at = Math.ceil((cur + 15) / 5) * 5;
+    const lights = [
+      ...upcomingIds.map(id => byId.get(id)).filter((t): t is PlanTask => !!t && leaf(t) && t.energyCost !== 'high' && t.startMin === undefined),
+      ...lightPool.filter(t => t.estimateMin <= 60),
+    ];
+    const highs = upcomingIds.map(id => byId.get(id)).filter((t): t is PlanTask => !!t && leaf(t) && t.energyCost === 'high' && t.startMin === undefined);
+    const order: string[] = [];
+    for (const t of [...lights.slice(0, 2), ...highs]) {
+      actions.push({ type: 'update_task', taskId: t.id, notBefore: today, onDay: true, startTime: minutesToHM(at) } as AssistantAction);
+      order.push(`${minutesToHM(at)}「${t.title}」${t.energyCost === 'high' ? '（费脑）' : ''}`);
+      at += Math.min(t.estimateMin, minutesToday(t.id) || t.estimateMin) + 10;
+    }
+    lines.push('🧠 脑子累通常不用整件推迟：先离开屏幕歇 15 分钟（走走、喝水），再做轻松的换换脑子，费脑的往后放一点，还在今天。');
+    if (order.length) lines.push(`接下来的顺序：${order.join(' → ')}`);
+    else lines.push('今天接下来没有排着的子任务，歇一会儿就好。');
+  } else if (level === 'low') {
     const highs = upcomingIds.map(id => byId.get(id)).filter((t): t is PlanTask => !!t && leaf(t) && t.energyCost === 'high' && t.startMin === undefined);
     const moved: string[] = [];
+    const later: PlanTask[] = [];
     for (const t of highs) {
       const due = effDue(t);
       const mustToday = (due !== undefined && due <= today) || (t.onDay === true && t.notBefore === today);
@@ -67,24 +145,48 @@ export function energyPlan(state: PlanState, schedule: ScheduleResult | null, le
         must.push({ id: t.id, title: t.title, due, minutes: minutesToday(t.id) || t.estimateMin });
         continue;
       }
-      actions.push({ type: 'update_task', taskId: t.id, notBefore: tomorrow, onDay: false } as AssistantAction);
+      later.push(t);
+    }
+    // 困：看今天的清醒曲线，傍晚回升得够（≥ 6.5 分）就挪到那时候，不够就明天
+    let lateAt: number | undefined;
+    if (kind === 'sleepy' && later.length) {
+      try {
+        const se = state.settings;
+        const dc = dayCurve(state.energyLogs, today, { dayStartMin: se.dayStartMin, shift: se.chronotype?.shift ?? 0, now });
+        const dayEnd = se.dayEndMin - (se.playMinPerDay || 0);
+        // 「够清醒」：6.5 分，或者（你的曲线整体偏低时）今天的平均水平再高一点
+        let sum = 0;
+        let n = 0;
+        for (let m = Math.round((dc.night.wake + 1) * 60); m <= dayEnd; m += 30) {
+          sum += dc.at(m);
+          n++;
+        }
+        const good = Math.min(6.5, (n ? sum / n : 6) + 0.3);
+        for (let m = Math.ceil((cur + 90) / 15) * 15; m + 45 <= dayEnd; m += 15) {
+          if (dc.at(m) >= good && dc.at(m + 45) >= good - 0.5) {
+            lateAt = m;
+            break;
+          }
+        }
+      } catch {}
+    }
+    let at = lateAt;
+    for (const t of later) {
+      if (at !== undefined) {
+        actions.push({ type: 'update_task', taskId: t.id, notBefore: today, onDay: true, startTime: minutesToHM(at) } as AssistantAction);
+        at += (minutesToday(t.id) || t.estimateMin) + 15;
+      } else actions.push({ type: 'update_task', taskId: t.id, notBefore: tomorrow, onDay: false } as AssistantAction);
       moved.push(t.title);
     }
-    if (moved.length) lines.push(`🔋 挪到明天（排在你平时最有劲的时段）：${moved.map(x => `「${x}」`).join('、')}`);
+    if (kind === 'sleepy') lines.push('😪 困的话最管用的是小睡 15–20 分钟（别超过 30 分钟，不然醒来更昏），或者出去走走、见见光。');
+    if (moved.length)
+      lines.push(
+        lateAt !== undefined
+          ? `🔋 按你的清醒曲线，${hm(lateAt)} 左右会回升，费脑的挪到那时候：${moved.map(x => `「${x}」`).join('、')}`
+          : `🔋 挪到明天（排在你平时最有劲的时段）：${moved.map(x => `「${x}」`).join('、')}`
+      );
     // 现在先做点轻松的：今天没排上、前置都做完了的轻松 / 中等子任务，补到约 1 小时
-    const light = refs
-      .map(r => r.task)
-      .filter(
-        t =>
-          leaf(t) &&
-          t.energyCost !== 'high' &&
-          !upcomingIds.includes(t.id) &&
-          depsDone(t) &&
-          t.startMin === undefined &&
-          !(t.onDay && t.notBefore && t.notBefore > today) &&
-          (!t.notBefore || t.notBefore <= addDays(today, 7))
-      )
-      .sort((a, b) => (a.energyCost === 'low' ? 0 : 1) - (b.energyCost === 'low' ? 0 : 1) || (first.get(a.id)?.date ?? '9').localeCompare(first.get(b.id)?.date ?? '9'));
+    const light = lightPool;
     let budget = 60;
     const pulled: string[] = [];
     for (const t of light) {
@@ -156,7 +258,13 @@ export function mustActions(must: MustToday[], choice: 'split' | 'later' | 'keep
 // 从任何地方说「我现在累 / 还行 / 有劲」：切到 AI 页出方案
 // ---------------------------------------------------------------------------
 export const ENERGY_PLAN_EVENT = 'myplan:energy-plan';
-export type EnergyPlanRequest = { level: EnergyLevel; /** 要不要顺手记一条精力（一键选的要记；早安卡 / 做完一段打分时已经记过了） */ log: boolean };
+export type EnergyPlanRequest = {
+  level: EnergyLevel;
+  /** 要不要顺手记一条精力（一键选的要记；早安卡 / 做完一段打分时已经记过了） */
+  log: boolean;
+  /** 累的时候是哪种累（在方案下面点了「其实是困 / 脑子累 / 不想动」） */
+  kind?: TiredKind;
+};
 let pending: EnergyPlanRequest | null = null;
 export function openEnergyPlan(level: EnergyLevel, log = true) {
   pending = { level, log };
