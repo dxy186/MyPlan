@@ -30,6 +30,8 @@ export type ChatMsg = {
   appliedIds?: string[];
   /** 「累了」时今天必须做完的费脑子任务：下一句（选项）决定怎么处理 */
   energyMust?: { id: string; title: string; due?: string; minutes: number }[];
+  /** 下面的选项里有「其实是困 / 脑子累 / 不想动」 */
+  energyKind?: boolean;
   breakdownFor?: string;
   breakdownQs?: string[];
 };

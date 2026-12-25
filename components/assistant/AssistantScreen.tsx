@@ -57,7 +57,7 @@ import { confirmAsync } from '@/components/ui/confirm';
 import { saveScheduleSettings } from '@/components/data/settings';
 import { HAS_CLOCK, mergeIntoExisting, recordProgressLogs, scheduleSummary, stripUnaskedTimes, todayFreeSlots } from './plan-store';
 import { HISTORY_APPENDED_EVENT } from './briefing';
-import { ENERGY_LEVELS, ENERGY_PLAN_EVENT, EnergyPlanRequest, energyPlan, mustActions, takePendingEnergyPlan } from './energy-plan';
+import { ENERGY_LEVELS, ENERGY_PLAN_EVENT, EnergyPlanRequest, TIRED_KINDS, energyPlan, mustActions, takePendingEnergyPlan, tiredKindOf } from './energy-plan';
 import { recordQuickEnergy } from './energy-check';
 import { DOC_PROMPT, DocAttach, MAX_DOCS, docBlock, docLabel, isDocFile, pickDocFiles, readDoc } from './doc-attach';
 import { allowedRestDays, dateMeansDoDay, moveOffRestDays, pinToStatedDay, planViolations, stepOrderViolations, stripReplyTimes, unsplitUnlessAsked } from './plan-rules';
@@ -760,14 +760,15 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
   const startEnergyPlan = async (req: EnergyPlanRequest) => {
     setError('');
     const info = ENERGY_LEVELS.find(x => x.v === req.level) ?? ENERGY_LEVELS[1];
-    if (req.log) await recordQuickEnergy(info.score, `一键：${info.label}`);
+    const kindInfo = req.kind ? TIRED_KINDS.find(k => k.v === req.kind) : undefined;
+    if (req.log) await recordQuickEnergy(info.score, `一键：${info.label}${kindInfo ? `（${kindInfo.label}）` : ''}`, req.kind);
     const fresh = await loadPlanState();
     const sch = await commitState(fresh);
     setState(fresh);
     setSchedule(sch);
     const running = await loadJSON<{ taskId?: string } | null>('@myplan__gap_timer', null);
-    const plan = energyPlan(fresh, sch, req.level, new Date(), running?.taskId);
-    const userMsg: Msg = { role: 'user', content: info.say, at: new Date().toISOString() };
+    const plan = energyPlan(fresh, sch, req.level, new Date(), running?.taskId, req.kind);
+    const userMsg: Msg = { role: 'user', content: kindInfo?.say ?? info.say, at: new Date().toISOString() };
     const h1 = [...markPending(histRef.current, 'dismissed'), userMsg];
     let reply = plan.lines.join('\n');
     if (plan.actions.length) {
@@ -777,7 +778,14 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
       } catch {}
       reply += '\n👉 每一项都能在下面改，点「确认」才生效。';
     }
-    const ask = plan.must.length ? { options: ['拆成小段（每段约 30 分钟）', '晚点再做（1 小时后）', '照原样'], energyMust: plan.must } : {};
+    // 累：下面给「其实是困 / 脑子累 / 不想动」，点了按那种累重新出方案
+    const kindOpts = req.level === 'low' ? TIRED_KINDS.filter(k => k.v !== req.kind).map(k => k.label) : [];
+    if (req.level === 'low' && !req.kind) reply += '\n\n（如果说得出是哪种累，点下面的选项，方案会不一样）';
+    const ask = plan.must.length
+      ? { options: ['拆成小段（每段约 30 分钟）', '晚点再做（1 小时后）', '照原样', ...kindOpts], energyMust: plan.must, ...(kindOpts.length ? { energyKind: true } : {}) }
+      : kindOpts.length
+      ? { options: kindOpts, energyKind: true }
+      : {};
     saveHistory([...h1, { role: 'assistant', content: reply, at: new Date().toISOString(), ...(plan.actions.length ? { proposal: 'pending' as const } : {}), ...ask }]);
     if (plan.actions.length) {
       const { changes } = applyActions(fresh, plan.actions);
@@ -827,6 +835,11 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
     const lastMsg = histRef.current[histRef.current.length - 1];
     if (lastMsg?.role === 'assistant' && lastMsg.breakdownFor && !pics.length && !ds.length) {
       await answerBreakdown(lastMsg, text);
+      return;
+    }
+    if (lastMsg?.role === 'assistant' && lastMsg.energyKind && text.length < 30 && tiredKindOf(text)) {
+      setInput('');
+      await startEnergyPlan({ level: 'low', log: false, kind: tiredKindOf(text) });
       return;
     }
     if (lastMsg?.role === 'assistant' && lastMsg.energyMust?.length && /拆|晚|等|歇|照原样|不用|算了/.test(text) && text.length < 30) {

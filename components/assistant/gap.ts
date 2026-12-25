@@ -21,7 +21,7 @@ import {
 } from '@/app/utils/planning';
 import { ScheduleResult } from '@/app/utils/scheduler';
 
-import { PlanState, allTasks, commitState, effectiveSpeed, loadPlanState, spentByTask } from './plan-store';
+import { PlanState, allTasks, commitState, curveOfDay, effectiveSpeed, loadPlanState, spentByTask } from './plan-store';
 
 export type EnergyLevel = 'high' | 'medium' | 'low';
 
@@ -63,7 +63,7 @@ export function currentEnergy(
     .filter(l => now.getTime() - new Date(l.createdAt).getTime() < 3 * 3600 * 1000)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   if (recent) return { level: levelOfScore(recent.score), score: recent.score, source: 'log' };
-  const score = predictCurve(state.energyLogs, todayStr())[slotOfMinute(minuteOfDay(now))];
+  const score = curveOfDay(state, todayStr(), now).at(minuteOfDay(now));
   return { level: levelOfScore(score), score, source: 'predict' };
 }
 

@@ -3,6 +3,7 @@
  */
 import { KEYS, loadJSON, saveJSON } from '@/app/utils/planning';
 import { DEFAULT_SCHEDULE_OPTIONS, ScheduleOptions } from '@/app/utils/scheduler';
+import type { Chronotype } from '@/app/utils/circadian';
 
 export type ScheduleSettings = {
   dayStartMin: number;
@@ -22,6 +23,8 @@ export type ScheduleSettings = {
   speedOverride?: number;
   /** 临时不休息的休息日（「这周日不休息了」）：这些天照常排任务 */
   workDates?: string[];
+  /** 作息类型小测的结果（早上型 / 夜猫子型）：清醒曲线按它前后挪 */
+  chronotype?: Chronotype | null;
 };
 
 export const DEFAULT_SETTINGS: ScheduleSettings = {

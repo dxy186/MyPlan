@@ -1,11 +1,13 @@
 /**
  * 精力数据收集（精力管理第 1 阶段）：
- * - 早安卡：睡了多久、手环睡眠得分、静息心率、起床后清醒程度（KSS 1–9）
+ * - 早安卡：昨晚几点睡、今天几点起、起床后清醒不清醒（三档）；手环数据可选
  * - 每段做完后：累不累（1–5）、专注吗（1–5）
  * 都存成 EnergyLog（和原来的精力打卡同一张表），排程已经会用「此刻精力」调整今天的安排。
  */
 import { EnergyLog, KEYS, loadJSON, randomId, saveJSON, todayStr } from '@/app/utils/planning';
 import { slotOfMinute } from './gap';
+import { Chronotype, chronotypeFromAnswers, usualNight } from '@/app/utils/circadian';
+import { loadScheduleSettings, saveScheduleSettings } from '@/components/data/settings';
 
 /** 卡罗林斯卡嗜睡量表，每档的说明 */
 export const KSS = [
@@ -37,13 +39,42 @@ export const FOCUS = [
 const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
 const r1 = (x: number) => Math.round(x * 10) / 10;
 
-/** 早安卡 → 精力分（0–10）：清醒程度为主，睡眠得分 / 睡眠时长修正 */
+/** 早安卡的三档：起床后有多清醒。分数是你自己的感受，用来校准清醒度模型（不和模型混在一起，否则校准就成了自己校自己） */
+export type WakeFeel = 'sleepy' | 'ok' | 'alert';
+export const WAKE_FEELS: { v: WakeFeel; label: string; score: number; kss: number }[] = [
+  { v: 'sleepy', label: '😫 很困', score: 3, kss: 8 },
+  { v: 'ok', label: '🙂 还行', score: 6, kss: 5 },
+  { v: 'alert', label: '⚡ 很清醒', score: 8.5, kss: 2 },
+];
+
+/** 早安卡 → 精力分（旧版 1–9 档的记录仍然按这个换算） */
 export function morningScore(m: { kss: number; sleepHours?: number; sleepScore?: number }): number {
   let s = 10 - ((m.kss - 1) * 9) / 8; // 1 → 10，9 → 1
   if (m.sleepScore !== undefined) s = s * 0.6 + (m.sleepScore / 10) * 0.4;
   if (m.sleepHours !== undefined && m.sleepHours < 7) s -= (7 - m.sleepHours) * 0.6; // 每少睡 1 小时扣 0.6
   return r1(clamp(s, 1, 10));
 }
+
+/** 「23:30」「2330」「23.5」「7」→ 一天里的分钟数 */
+export function parseClock(s: string): number | undefined {
+  const t = s.trim().replace('：', ':');
+  if (!t) return undefined;
+  let h: number;
+  let m = 0;
+  const mm = t.match(/^(\d{1,2})[:.](\d{1,2})$/);
+  if (mm) {
+    h = Number(mm[1]);
+    m = Number(mm[2]);
+    if (t.includes('.') && mm[2].length === 1) m = Number(mm[2]) * 6; // 23.5 → 23:30
+  } else if (/^\d{3,4}$/.test(t)) {
+    h = Number(t.slice(0, t.length - 2));
+    m = Number(t.slice(-2));
+  } else if (/^\d{1,2}$/.test(t)) h = Number(t);
+  else return undefined;
+  if (h > 24 || m > 59) return undefined;
+  return (h % 24) * 60 + m;
+}
+export const clockText = (min: number) => `${String(Math.floor(min / 60) % 24).padStart(2, '0')}:${String(Math.round(min % 60)).padStart(2, '0')}`;
 
 /** 做完一段后 → 此刻的精力分：累不累为主，专注度小幅修正 */
 export function blockScore(fatigue: number, focus?: number): number {
@@ -72,22 +103,59 @@ async function push(log: EnergyLog) {
   await saveJSON(KEYS.energyLogs, [log, ...logs]);
 }
 
-export async function saveMorning(m: { kss: number; sleepHours?: number; sleepScore?: number; restingHr?: number }) {
+export async function saveMorning(m: { feel: WakeFeel; bedMin?: number; wakeMin?: number; sleepScore?: number; restingHr?: number }) {
   const now = new Date();
-  const score = morningScore(m);
-  const sq = m.sleepScore !== undefined ? r1(m.sleepScore / 10) : m.sleepHours !== undefined ? r1(clamp(m.sleepHours / 8, 0, 1) * 10) : score;
+  const f = WAKE_FEELS.find(x => x.v === m.feel) ?? WAKE_FEELS[1];
+  const score = f.score;
+  let sleepHours: number | undefined;
+  if (m.bedMin !== undefined && m.wakeMin !== undefined) {
+    const h = (m.wakeMin - m.bedMin + 1440) % 1440 / 60;
+    if (h >= 1 && h <= 16) sleepHours = r1(h);
+  }
+  const sq = m.sleepScore !== undefined ? r1(m.sleepScore / 10) : sleepHours !== undefined ? r1(clamp(sleepHours / 8, 0, 1) * 10) : score;
   await push({
     ...baseLog(score, now),
     sleepQuality: sq,
-    sleepHours: m.sleepHours,
+    sleepHours,
+    bedMin: sleepHours !== undefined ? m.bedMin : undefined,
+    wakeMin: sleepHours !== undefined ? m.wakeMin : undefined,
     sleepScore: m.sleepScore,
     restingHr: m.restingHr,
-    kss: m.kss,
+    kss: f.kss,
     source: 'morning',
-    note: '早安卡',
+    note: `早安卡：${f.label}`,
   });
   return score;
 }
+
+/** 早安卡默认填的入睡 / 起床时间：最近几次的平均，没有就按设置的一天开始时间 */
+export async function usualSleepTimes(dayStartMin: number): Promise<{ bedMin: number; wakeMin: number }> {
+  const logs = await loadJSON<EnergyLog[]>(KEYS.energyLogs, []);
+  const n = usualNight(logs, dayStartMin);
+  const round5 = (x: number) => Math.round(x / 5) * 5;
+  return { bedMin: round5(((n.bed * 60) % 1440 + 1440) % 1440), wakeMin: round5(n.wake * 60) };
+}
+
+/** 作息类型小测做完：存进设置，重新排程 */
+export async function saveChronotype(pts: number[]): Promise<Chronotype> {
+  const c = chronotypeFromAnswers(pts);
+  const se = await loadScheduleSettings();
+  await saveScheduleSettings({ ...se, chronotype: c });
+  return c;
+}
+const QUIZ_LATER = '@myplan__chrono_later';
+/** 从别的地方（⚡ 精力走势）打开作息小测 */
+export const CHRONO_QUIZ_EVENT = 'myplan:chrono-quiz';
+export const openChronoQuiz = () => {
+  if (typeof window !== 'undefined' && window.dispatchEvent) window.dispatchEvent(new CustomEvent(CHRONO_QUIZ_EVENT));
+};
+/** 要不要在早安卡前先做作息小测：没做过、也没点过「以后再说」 */
+export async function needChronoQuiz(): Promise<boolean> {
+  const se = await loadScheduleSettings();
+  if (se.chronotype) return false;
+  return !(await loadJSON<string>(QUIZ_LATER, ''));
+}
+export const chronoQuizLater = () => saveJSON(QUIZ_LATER, todayStr());
 
 export async function saveBlockCheck(b: { taskId: string; title: string; minutes: number; fatigue: number; focus?: number; cost?: 'high' | 'medium' | 'low' }) {
   const now = new Date();
@@ -118,7 +186,7 @@ export async function needMorning(now = new Date()): Promise<boolean> {
 export const skipMorning = () => saveJSON(SKIP_KEY, todayStr());
 
 /** 一键「累 / 还行 / 有劲」记一条 */
-export async function recordQuickEnergy(score: number, note: string) {
-  const log = { ...baseLog(score, new Date()), note, source: 'quick' as const };
+export async function recordQuickEnergy(score: number, note: string, tiredKind?: EnergyLog['tiredKind']) {
+  const log = { ...baseLog(score, new Date()), note, source: 'quick' as const, ...(tiredKind ? { tiredKind } : {}) };
   await push(log as EnergyLog);
 }

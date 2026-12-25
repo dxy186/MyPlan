@@ -61,6 +61,8 @@ export type ScheduleResult = {
 };
 
 export type ScheduleOptions = {
+  /** 每天各时段的清醒度（双过程模型算的，见 circadian.ts）；不填就用历史打卡的平均 */
+  curveFor?: (date: string) => Record<EnergySlotKey, number>;
   /** 今天刚打的精力分（几小时内）：今天剩下的时段按它来，不按历史平均 */
   todayEnergy?: number;
   /** 每天费脑（高耗能）任务最多排多少分钟；0 / 不填 = 不限 */
@@ -285,9 +287,10 @@ export function generateSchedule(
   // 每天剩余的可用空档（缓存）
   const dayGaps = new Map<string, Interval[]>();
   const curves = new Map<string, Record<EnergySlotKey, number>>();
-  for (const d of days) curves.set(d, predictCurve(logs, d));
+  for (const d of days) curves.set(d, opts.curveFor ? opts.curveFor(d) : predictCurve(logs, d));
   // 今天刚打了精力卡：今天各时段都按此刻的状态算（低精力就别塞难的，高精力就趁现在）
-  if (opts.todayEnergy !== undefined && curves.has(start)) {
+  // （用清醒度模型时，此刻的打卡已经算进今天的曲线里了）
+  if (opts.todayEnergy !== undefined && !opts.curveFor && curves.has(start)) {
     const c = { ...(curves.get(start) as Record<EnergySlotKey, number>) };
     for (const k of Object.keys(c) as EnergySlotKey[]) c[k] = opts.todayEnergy;
     curves.set(start, c);
