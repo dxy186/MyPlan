@@ -38,6 +38,7 @@ import {
   weekdayOf,
 } from '@/app/utils/planning';
 import { ScheduleItem, ScheduleResult, generateSchedule } from '@/app/utils/scheduler';
+import { parseProgressRatio } from './progress-parse';
 
 import { MEMORIES_KEY, Memory, loadMemories } from './habits';
 
@@ -927,7 +928,12 @@ export function applyActions(
           const spentNow = (spentByTask(next.timeLogs).get(ref.task.id) ?? 0) + Math.max(0, Number(a.minutes) || 0);
           ref.task.progressNote = `${todayStr().slice(5)} ${note}`;
           let est = '';
-          const r = Number(a.doneRatio);
+          // 没点完成比例、但话里写了（「7 页学了 2 页」「3/10」「30%」）：从话里读
+          const r = Number(a.doneRatio) || parseProgressRatio(note) || 0;
+          ref.task.progressLog = [
+            ...(ref.task.progressLog ?? []),
+            { at: new Date().toISOString(), note, ...(r > 0 && r < 1 ? { ratio: Math.round(r * 100) / 100 } : {}), ...(Number(a.minutes) > 0 ? { minutes: Math.round(Number(a.minutes)) } : {}) },
+          ].slice(-20);
           if (r > 0 && r < 1 && spentNow > 0) {
             // 按实际速度：已投入 ÷ 完成比例 = 总共要多久
             const total = Math.max(spentNow + 15, Math.round(spentNow / r));
@@ -1433,7 +1439,7 @@ export function buildContext(
     if (bl.length)
       lines.push(
         `今天做完各段后的感受（新→旧）：${bl
-          .map(l => `${l.note ?? ''}：累 ${l.fatigue}/5${l.focus ? `、专注 ${l.focus}/5` : ''}`)
+          .map(l => (l.note && /：/.test(l.note) ? l.note : `${l.note ?? ''}：累 ${l.fatigue}/5${l.focus ? `、专注 ${l.focus}/5` : ''}`))
           .join('；')}`
       );
   }

@@ -266,8 +266,8 @@ export type EnergyPlanRequest = {
   kind?: TiredKind;
 };
 let pending: EnergyPlanRequest | null = null;
-export function openEnergyPlan(level: EnergyLevel, log = true) {
-  pending = { level, log };
+export function openEnergyPlan(level: EnergyLevel, log = true, kind?: TiredKind) {
+  pending = { level, log, ...(kind ? { kind } : {}) };
   if (typeof window !== 'undefined' && window.dispatchEvent) window.dispatchEvent(new CustomEvent(ENERGY_PLAN_EVENT, { detail: pending }));
 }
 export function takePendingEnergyPlan(): EnergyPlanRequest | null {

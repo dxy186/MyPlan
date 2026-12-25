@@ -169,18 +169,34 @@ export async function needChronoQuiz(): Promise<boolean> {
 }
 export const chronoQuizLater = () => saveJSON(QUIZ_LATER, todayStr());
 
-export async function saveBlockCheck(b: { taskId: string; title: string; minutes: number; fatigue: number; focus?: number; cost?: 'high' | 'medium' | 'low' }) {
+/** 做完一段后的感受：和别处的「累 / 还行 / 有劲」同一套三档（fatigue 存成 1–5 方便和以前的记录一起统计） */
+export type BlockFeel = 'low' | 'ok' | 'high';
+export const BLOCK_FEELS: { v: BlockFeel; label: string; score: number; fatigue: number }[] = [
+  { v: 'low', label: '😫 累', score: 3, fatigue: 4 },
+  { v: 'ok', label: '🙂 还行', score: 6, fatigue: 2 },
+  { v: 'high', label: '⚡ 有劲', score: 8.5, fatigue: 1 },
+];
+
+export async function saveBlockCheck(b: {
+  taskId: string;
+  title: string;
+  minutes: number;
+  feel: BlockFeel;
+  tiredKind?: EnergyLog['tiredKind'];
+  cost?: 'high' | 'medium' | 'low';
+}) {
   const now = new Date();
-  const score = blockScore(b.fatigue, b.focus);
+  const f = BLOCK_FEELS.find(x => x.v === b.feel) ?? BLOCK_FEELS[1];
+  const score = f.score;
   await push({
     ...baseLog(score, now),
-    fatigue: b.fatigue,
-    focus: b.focus,
+    fatigue: f.fatigue,
+    ...(b.tiredKind ? { tiredKind: b.tiredKind } : {}),
     taskId: b.taskId,
     blockMin: b.minutes,
     cost: b.cost,
     source: 'block',
-    note: `做完「${b.title}」${b.minutes} 分钟后`,
+    note: `做完「${b.title}」${b.minutes} 分钟后：${f.label}${b.tiredKind ? `（${{ sleepy: '困', mental: '脑子累', unmotivated: '不想动' }[b.tiredKind]}）` : ''}`,
   });
   return score;
 }
