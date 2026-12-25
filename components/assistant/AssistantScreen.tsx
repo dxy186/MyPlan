@@ -1437,7 +1437,7 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
           })}
           {preview && preview.schedule.unscheduled.length > 0 && (
             <Text style={styles.warn}>
-              ⚠️ 截止前排不下：{preview.schedule.unscheduled.map(t => t.title).join('、')}
+              ⚠️ 排不下：{preview.schedule.unscheduled.map(t => t.title).join('、')}
             </Text>
           )}
           <Text style={styles.mutedSmall}>不满意也可以直接在下面接着说，比如「写报告放到上午」。</Text>
@@ -1516,7 +1516,7 @@ export default function AssistantScreen({ mode = 'today', visible = true }: { mo
           </View>
           {!preview && shown.unscheduled.length > 0 && (
             <Text style={styles.warn}>
-              ⚠️ 截止前排不下：{shown.unscheduled.map(t => t.title).join('、')}（已尽量排在截止后最早的空档，标了 ⚠️）
+              ⚠️ 排不下：{shown.unscheduled.map(t => t.title).join('、')}（日历上标了 ⚠️；不会自己挪，要调整就跟我说）
             </Text>
           )}
           <Text style={styles.mutedSmall}>
